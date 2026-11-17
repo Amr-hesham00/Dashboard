@@ -1,4 +1,3 @@
-using Dashboard.API.Controllers;
 using Dashboard.Application.DTOs;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
@@ -9,8 +8,6 @@ using Dashboard.Infrastructure;
 using Dashboard.Infrastructure.Repositories;
 using Grpc.Core;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -19,8 +16,6 @@ using Moq;
 using Moq.Protected;
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using Xunit;
 
 namespace Dashboard.Tests;
 
@@ -419,7 +414,7 @@ public class GoogleAdsDataSyncTests
             });
 
         // Act
-        var syncResult = await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        var syncResult = await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
 
         // Assert
         Assert.True(syncResult.Success);
@@ -506,7 +501,7 @@ public class GoogleAdsDataSyncTests
             new() { ExternalId = "ad-1", AdGroupExternalId = "ag-1", Name = "Ad 1", Headline = "Headline 1", Status = AdStatus.Active }
         };
 
-        var initialSync = await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        var initialSync = await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
         Assert.True(initialSync.Success);
         var initialSyncDate = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
 
@@ -534,7 +529,7 @@ public class GoogleAdsDataSyncTests
         };
 
         // Act: Synchronize after reconnection
-        var reconnectSync = await adsService.SynchronizePlatformAsync(reconnectAssoc.Association!.PlatformId);
+        var reconnectSync = await adsService.SynchronizePlatformAsync(0, reconnectAssoc.Association!.PlatformId);
 
         // Assert: Resumed from initialSyncDate (Nov 1) to reconnectDate (Nov 4), NOT a 30-day re-import!
         Assert.True(reconnectSync.Success);
@@ -598,7 +593,7 @@ public class GoogleAdsDataSyncTests
                 }
             });
 
-        await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
         adsService.RecordedMetricQueries.Clear();
 
         // Advance 10 days (gap > 7 days AND weekly backfill is due since >= 7 days)
@@ -634,7 +629,7 @@ public class GoogleAdsDataSyncTests
             });
 
         // Act
-        var syncResult = await adsService.SynchronizePlatformAsync(assoc.Association.PlatformId);
+        var syncResult = await adsService.SynchronizePlatformAsync(0, assoc.Association.PlatformId);
 
         // Assert: Because the 30-day backfill window [day10 - 30d, day10] covers the 10-day sync gap,
         // only ONE request is made for [day10 - 30d, day10] (no duplicate request for [day0, day10])
@@ -670,7 +665,7 @@ public class GoogleAdsDataSyncTests
             new SelectGoogleAdsAccountRequestDto { ClientId = client.Id, CustomerId = "1757564917" });
 
         var day0 = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-        await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
         adsService.RecordedMetricQueries.Clear();
 
         // Advance 75 days: missing gap is 75 days (exceeds 30-day backfill window and requires chunking)
@@ -678,7 +673,7 @@ public class GoogleAdsDataSyncTests
         var day75 = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
 
         // Act
-        var syncResult = await adsService.SynchronizePlatformAsync(assoc.Association.PlatformId);
+        var syncResult = await adsService.SynchronizePlatformAsync(0, assoc.Association.PlatformId);
 
         // Assert:
         // Older gap [day0, day75 - 31d] is split into chunks and followed by 30-day backfill [day75 - 30d, day75]
@@ -803,7 +798,7 @@ public class GoogleAdsDataSyncTests
         };
 
         // Act: Refresh ONLY Client A's Google Ads platform
-        var refreshResult = await adsService.SynchronizePlatformAsync(assocA.Association!.PlatformId);
+        var refreshResult = await adsService.SynchronizePlatformAsync(0, assocA.Association!.PlatformId);
 
         // Assert
         Assert.True(refreshResult.Success);
@@ -816,7 +811,7 @@ public class GoogleAdsDataSyncTests
         Assert.Null(dbGoogleB.LastSyncedAt);
 
         // Now synchronize Client B's Google Ads platform and verify strict client & currency isolation
-        var refreshB = await adsService.SynchronizePlatformAsync(assocB.Association!.PlatformId);
+        var refreshB = await adsService.SynchronizePlatformAsync(0, assocB.Association!.PlatformId);
         Assert.True(refreshB.Success);
         Assert.Equal("EUR", refreshB.Currency);
 
@@ -865,7 +860,7 @@ public class GoogleAdsDataSyncTests
         _timeProvider.Advance(TimeSpan.FromHours(1));
 
         // Act
-        var syncResult = await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        var syncResult = await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
 
         // Assert
         Assert.False(syncResult.Success);
@@ -903,7 +898,7 @@ public class GoogleAdsDataSyncTests
         };
 
         // Act
-        var result = await adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        var result = await adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
 
         // Assert
         Assert.True(result.Success);
@@ -933,11 +928,11 @@ public class GoogleAdsDataSyncTests
         };
 
         // Act: Start first sync and wait until it holds the platform lock
-        var firstSyncTask = adsService.SynchronizePlatformAsync(assoc.Association!.PlatformId);
+        var firstSyncTask = adsService.SynchronizePlatformAsync(0, assoc.Association!.PlatformId);
         await tcsEntered.Task;
 
         // Attempt a second concurrent sync on the same platform account
-        var secondSyncResult = await adsService.SynchronizePlatformAsync(assoc.Association.PlatformId);
+        var secondSyncResult = await adsService.SynchronizePlatformAsync(0, assoc.Association.PlatformId);
 
         // Release first sync
         tcsRelease.SetResult(true);

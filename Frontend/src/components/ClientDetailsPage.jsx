@@ -687,7 +687,7 @@ export default function ClientDetailsPage() {
       if (Array.isArray(currList) && currList.length) setCurrencies(currList);
       if (Array.isArray(usersList)) setUsers(usersList);
 
-      const clientData = explicitClientData;
+      const clientData = explicitClientData || await getClientByIdApi(clientIdToLoad).catch(() => null);
       if (clientData) {
         const rawClientObj = clientData?.client || clientData;
         const normalized = {
@@ -785,6 +785,7 @@ export default function ClientDetailsPage() {
         }
 
         if (overviewData?.client) {
+          sharedClientLoadedRef.current = id;
           loadSharedClientInfo(id, overviewData.client);
         }
 
@@ -1049,13 +1050,15 @@ export default function ClientDetailsPage() {
     return fetchPromise;
   }, [id, periodConfig.startDate, periodConfig.endDate, loadSharedClientInfo]);
 
-  // Initial client load & reload on id change
+  // Initial client load & reload on id change (only needed immediately when starting on a non-overview tab)
   useEffect(() => {
-    if (id && sharedClientLoadedRef.current !== id) {
+    if (id && sharedClientLoadedRef.current !== id && activeTab !== 'overview') {
       sharedClientLoadedRef.current = id;
-      loadSharedClientInfo(id);
+      loadSharedClientInfo(id).finally(() => {
+        setLoading(false);
+      });
     }
-  }, [id, loadSharedClientInfo]);
+  }, [id, activeTab, loadSharedClientInfo]);
 
   // ─── Lazy Loading Effect: only load active tab's data ─────────────
   useEffect(() => {
@@ -1063,7 +1066,9 @@ export default function ClientDetailsPage() {
     if (activeTab === 'overview') {
       loadOverviewData();
     } else if (['meta', 'google', 'snapchat', 'tiktok'].includes(activeTab)) {
-      loadPlatformData(activeTab);
+      loadPlatformData(activeTab).finally(() => setLoading(false));
+    } else {
+      setLoading(false);
     }
   }, [activeTab, id, periodConfig.startDate, periodConfig.endDate, loadOverviewData, loadPlatformData]);
 

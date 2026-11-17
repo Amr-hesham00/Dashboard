@@ -28,6 +28,7 @@ public class AssetGroupRepo : GenericRepo<AssetGroup>, IAssetGroupRepo
                 .ThenInclude(c => c.Platform)
                     .ThenInclude(p => p.Client)
             .Include(x => x.DailyMetrics.Where(metric => metric.Date >= startDate && metric.Date <= endDate))
+            .AsSplitQuery()
             .FirstOrDefaultAsync(x => x.Id == id);
     }
 
@@ -37,6 +38,7 @@ public class AssetGroupRepo : GenericRepo<AssetGroup>, IAssetGroupRepo
             .AsNoTracking()
             .Where(ag => ag.CampaignId == campaignId)
             .Include(ag => ag.DailyMetrics.Where(metric => metric.Date >= startDate && metric.Date <= endDate))
+            .AsSplitQuery()
             .ToListAsync();
     }
 

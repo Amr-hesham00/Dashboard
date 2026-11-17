@@ -27,7 +27,7 @@ public class PlatformController : ControllerBase
     [HttpPost("{id:int}/refresh")]
     public async Task<IActionResult> RefreshPlatform(
         int id,
-        [FromQuery] int? clientId,
+        [FromQuery] int clientId = default,
         CancellationToken cancellationToken = default)
     {
         if (_googleAdsService is null)
@@ -35,7 +35,7 @@ public class PlatformController : ControllerBase
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Synchronization service is not available." });
         }
 
-        var result = await _googleAdsService.SynchronizePlatformAsync(clientId ?? 0, id, cancellationToken);
+        var result = await _googleAdsService.SynchronizePlatformAsync(clientId, id, cancellationToken);
         if (!result.Success)
         {
             return result.ErrorCode switch

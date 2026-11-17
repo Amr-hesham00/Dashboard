@@ -154,6 +154,18 @@ public class GoogleAdsCustomerAccountDto
     /// </summary>
     public string? ManagerCustomerId { get; set; }
 
+    /// <summary>Formatted parent Manager Customer ID (e.g. "111-222-3333") if accessed through an MCC.</summary>
+    public string? FormattedManagerCustomerId { get; set; }
+
+    /// <summary>Parent Manager (MCC) account descriptive name if accessed through an MCC.</summary>
+    public string? ManagerAccountName { get; set; }
+
+    /// <summary>Clear access type indicator: "Direct Access" or "Via MCC".</summary>
+    public string? AccessType { get; set; }
+
+    /// <summary>Access role of the authenticated user on the account ("Admin", "Standard", "Read-only", "Email-only", "Billing").</summary>
+    public string? AccessRole { get; set; }
+
     /// <summary>Hierarchy depth relative to the root accessible account (0 for root, 1+ for child accounts).</summary>
     public long Level { get; set; }
 
@@ -182,6 +194,9 @@ public class SelectGoogleAdsAccountRequestDto
 
     [Required]
     public string CustomerId { get; set; } = null!;
+
+    /// <summary>Optional login manager customer ID if accessed through an MCC.</summary>
+    public string? ManagerCustomerId { get; set; }
 }
 
 /// <summary>Details of a persisted association between a Dashboard Client and a Google Ads Advertiser account.</summary>

@@ -21,6 +21,7 @@ public class AdRepo : GenericRepo<Ad>, IAdRepo
     {
         return await dbset.AsNoTracking()
             .Include(x => x.DailyMetrics.Where(m => m.Date >= start && m.Date <= end))
+            .AsSplitQuery()
             .Where(x => x.AdSetId == adSetId)
             .ToListAsync();
     }

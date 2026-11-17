@@ -38,8 +38,7 @@ public class GoogleAdsService : IGoogleAdsService
             customer_client.level,
             customer_client.currency_code
         FROM customer_client
-        WHERE customer_client.level <= 1
-          AND customer_client.manager = FALSE";
+        WHERE customer_client.level <= 1";
 
     private const string AccountDetailsQuery = @"
         SELECT
@@ -217,6 +216,9 @@ public class GoogleAdsService : IGoogleAdsService
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        // Track MCC names discovered across accessible customer accounts
+        var managerNamesById = new Dictionary<string, string>(StringComparer.Ordinal);
+
         // 3. Query direct advertiser accounts (level <= 1, manager = false)
         foreach (var accessibleCustomerId in accessibleCustomerIds)
         {
@@ -237,10 +239,53 @@ public class GoogleAdsService : IGoogleAdsService
                 continue;
             }
 
+            // First pass: capture any manager account descriptive names
             foreach (var account in directAccounts)
             {
+                if (account.IsManager && !string.IsNullOrWhiteSpace(account.DescriptiveName))
+                {
+                    managerNamesById[account.CustomerId] = account.DescriptiveName;
+                }
+            }
+
+            // Second pass: filter accounts by access level and add selectable advertiser accounts
+            foreach (var account in directAccounts)
+            {
+                // Never display MCC manager accounts or nested (>1) accounts
                 if (account.IsManager || account.Level > 1)
                     continue;
+
+                // Only include Read-only, Standard, or Admin access. Exclude Email-only and Billing.
+                if (!IsAllowedAccessRole(account.AccessRole))
+                {
+                    _logger.LogInformation(
+                        "Excluding Google Ads account {CustomerId} with access role '{AccessRole}' due to insufficient reporting permissions.",
+                        account.CustomerId, account.AccessRole);
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(account.ManagerCustomerId) && account.Level > 0)
+                {
+                    if (string.IsNullOrEmpty(account.ManagerAccountName) &&
+                        managerNamesById.TryGetValue(account.ManagerCustomerId, out var mName))
+                    {
+                        account.ManagerAccountName = mName;
+                    }
+                    account.FormattedManagerCustomerId = FormatCustomerId(account.ManagerCustomerId);
+                    account.AccessType = "Via MCC";
+                }
+                else
+                {
+                    account.AccessType = "Direct Access";
+                    account.ManagerCustomerId = null;
+                    account.FormattedManagerCustomerId = null;
+                    account.ManagerAccountName = null;
+                }
+
+                if (!string.IsNullOrEmpty(account.AccessRole))
+                {
+                    account.AccessRole = NormalizeAccessRole(account.AccessRole);
+                }
 
                 AddOrUpdateDiscoveredAccount(discoveredByCustomerId, account);
             }
@@ -400,7 +445,7 @@ public class GoogleAdsService : IGoogleAdsService
         platform.Currency = currency;
         platform.ExternalAccountId = matchedAccount.CustomerId;
         platform.AccountName = matchedAccount.DescriptiveName;
-        platform.ManagerAccountId = matchedAccount.ManagerCustomerId;
+        platform.ManagerAccountId = NormalizeCustomerId(request.ManagerCustomerId) ?? matchedAccount.ManagerCustomerId;
         platform.OAuthConnectionId = connection.Id;
 
         // Fetch and retain Google Ads Account ID as Client.ExternalId
@@ -502,13 +547,6 @@ public class GoogleAdsService : IGoogleAdsService
 
     // ─── Simplified Google Ads Synchronization Implementation ───────────────────────
 
-    public Task<PlatformSyncResultDto> SynchronizePlatformAsync(
-        int platformId,
-        CancellationToken cancellationToken = default)
-    {
-        return SynchronizePlatformAsync(0, platformId, cancellationToken);
-    }
-
     /// <summary>
     /// Synchronizes one specified Google Ads platform belonging to one specified Dashboard client.
     /// Flow:
@@ -527,8 +565,7 @@ public class GoogleAdsService : IGoogleAdsService
         CancellationToken cancellationToken = default)
     {
         // 1. Verify platform exists, belongs to the specified client, and is Google Ads
-        var platform = await _unitOfWork.Platform.GetByIdWithDetailsAsync(platformId)
-                       ?? await _unitOfWork.Platform.GetById(platformId);
+        var platform = await _unitOfWork.Platform.GetByIdWithDetailsAsync(platformId);
 
         if (platform is null)
         {
@@ -614,11 +651,12 @@ public class GoogleAdsService : IGoogleAdsService
 
             // 3. Resolve OAuth user & valid access/refresh tokens
             var userId = platform.OAuthConnection?.UserId;
-            if (string.IsNullOrWhiteSpace(userId) && platform.OAuthConnectionId.HasValue)
-            {
-                var conn = await _unitOfWork.OAuthConnection.GetById(platform.OAuthConnectionId.Value);
-                userId = conn?.UserId;
-            }
+
+            //if (string.IsNullOrWhiteSpace(userId) && platform.OAuthConnectionId.HasValue)
+            //{
+            //    var conn = await _unitOfWork.OAuthConnection.GetById(platform.OAuthConnectionId.Value);
+            //    userId = conn?.UserId;
+            //}
 
             if (string.IsNullOrWhiteSpace(userId))
             {
@@ -639,6 +677,16 @@ public class GoogleAdsService : IGoogleAdsService
             }
 
             var loginCustomerId = NormalizeCustomerId(platform.ManagerAccountId);
+            if (string.IsNullOrEmpty(loginCustomerId))
+            {
+                loginCustomerId = await ResolveManagerCustomerIdAsync(userId, customerId, cancellationToken);
+                if (!string.IsNullOrEmpty(loginCustomerId))
+                {
+                    platform.ManagerAccountId = loginCustomerId;
+                    _unitOfWork.Platform.Update(platform);
+                    await _unitOfWork.Complete();
+                }
+            }
 
             // 4. Retrieve Account Information, Campaigns, Ad Groups, and Ads (with transient retry)
             GoogleAdsAccountDetailsDto? accountDetails;
@@ -649,11 +697,30 @@ public class GoogleAdsService : IGoogleAdsService
 
             try
             {
-                accountDetails = await ExecuteWithRetryAsync(
-                    ct => QueryAccountDetailsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, ct),
-                    customerId,
-                    "QueryAccountDetails",
-                    cancellationToken);
+                try
+                {
+                    accountDetails = await ExecuteWithRetryAsync(
+                        ct => QueryAccountDetailsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, ct),
+                        customerId,
+                        "QueryAccountDetails",
+                        cancellationToken);
+                }
+                catch (RpcException rpcEx) when (rpcEx.StatusCode == StatusCode.PermissionDenied && string.IsNullOrEmpty(loginCustomerId))
+                {
+                    loginCustomerId = await ResolveManagerCustomerIdAsync(userId, customerId, cancellationToken);
+                    if (string.IsNullOrEmpty(loginCustomerId))
+                        throw;
+
+                    platform.ManagerAccountId = loginCustomerId;
+                    _unitOfWork.Platform.Update(platform);
+                    await _unitOfWork.Complete();
+
+                    accountDetails = await ExecuteWithRetryAsync(
+                        ct => QueryAccountDetailsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, ct),
+                        customerId,
+                        "QueryAccountDetails",
+                        cancellationToken);
+                }
 
                 campaignRecords = await ExecuteWithRetryAsync(
                     ct => QueryCampaignsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, ct),
@@ -1245,16 +1312,33 @@ public class GoogleAdsService : IGoogleAdsService
         string accessibleCustomerId,
         CancellationToken cancellationToken)
     {
-        var client = CreateGoogleAdsClient(refreshToken, loginCustomerId: accessibleCustomerId);
-        var googleAdsService = client.GetService(Google.Ads.GoogleAds.Services.V26.GoogleAdsService);
+        List<Google.Ads.GoogleAds.V26.Services.GoogleAdsRow> rows;
+        try
+        {
+            var client = CreateGoogleAdsClient(refreshToken, loginCustomerId: accessibleCustomerId);
+            var googleAdsService = client.GetService(Google.Ads.GoogleAds.Services.V26.GoogleAdsService);
+            rows = googleAdsService.Search(accessibleCustomerId, DirectAndMccAdvertiserQuery).ToList();
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.PermissionDenied)
+        {
+            var client = CreateGoogleAdsClient(refreshToken, loginCustomerId: null);
+            var googleAdsService = client.GetService(Google.Ads.GoogleAds.Services.V26.GoogleAdsService);
+            rows = googleAdsService.Search(accessibleCustomerId, DirectAndMccAdvertiserQuery).ToList();
+        }
 
         var results = new List<GoogleAdsCustomerAccountDto>();
-        var response = googleAdsService.Search(accessibleCustomerId, DirectAndMccAdvertiserQuery);
 
-        foreach (var row in response)
+        string? rootManagerName = null;
+        var rootRow = rows.FirstOrDefault(r => r.CustomerClient?.Level == 0);
+        if (rootRow?.CustomerClient != null && !string.IsNullOrWhiteSpace(rootRow.CustomerClient.DescriptiveName))
+        {
+            rootManagerName = rootRow.CustomerClient.DescriptiveName;
+        }
+
+        foreach (var row in rows)
         {
             var cc = row.CustomerClient;
-            if (cc is null || cc.Manager || cc.Level > 1)
+            if (cc is null || cc.Level > 1)
                 continue;
 
             var cid = cc.Id > 0
@@ -1269,6 +1353,34 @@ public class GoogleAdsService : IGoogleAdsService
                 ? cc.DescriptiveName
                 : $"Google Ads Account ({formattedId})";
 
+            if (cc.Manager)
+            {
+                // Root MCC row is preserved so callers can extract its descriptive name for child attribution.
+                // Sub-MCCs (Level 1, Manager = true) are not included.
+                if (cc.Level == 0)
+                {
+                    results.Add(new GoogleAdsCustomerAccountDto
+                    {
+                        CustomerId = cid,
+                        FormattedCustomerId = formattedId,
+                        DescriptiveName = displayName,
+                        IsManager = true,
+                        CurrencyCode = string.IsNullOrWhiteSpace(cc.CurrencyCode) ? null : cc.CurrencyCode,
+                        ManagerCustomerId = cid,
+                        Level = 0
+                    });
+                }
+                continue;
+            }
+
+            var isDirect = cc.Level == 0;
+            var isMccChild = cc.Level == 1;
+
+            var managerCid = isMccChild ? accessibleCustomerId : null;
+            var managerName = isMccChild
+                ? (!string.IsNullOrWhiteSpace(rootManagerName) ? rootManagerName : $"Manager ({FormatCustomerId(accessibleCustomerId)})")
+                : null;
+
             results.Add(new GoogleAdsCustomerAccountDto
             {
                 CustomerId = cid,
@@ -1276,13 +1388,18 @@ public class GoogleAdsService : IGoogleAdsService
                 DescriptiveName = displayName,
                 IsManager = false,
                 CurrencyCode = string.IsNullOrWhiteSpace(cc.CurrencyCode) ? null : cc.CurrencyCode,
-                ManagerCustomerId = cc.Level > 0 ? accessibleCustomerId : null,
+                ManagerCustomerId = managerCid,
+                ManagerAccountName = managerName,
+                FormattedManagerCustomerId = !string.IsNullOrEmpty(managerCid) ? FormatCustomerId(managerCid) : null,
+                AccessType = isDirect ? "Direct Access" : "Via MCC",
                 Level = cc.Level
             });
         }
 
         return Task.FromResult<IReadOnlyList<GoogleAdsCustomerAccountDto>>(results);
     }
+
+    //---------------------------------------------------------------------------------------
 
     protected virtual Task<GoogleAdsAccountDetailsDto?> QueryAccountDetailsAsync(
         string refreshToken,
@@ -1673,6 +1790,55 @@ public class GoogleAdsService : IGoogleAdsService
         return GoogleOAuthErrorCodes.SyncFailed;
     }
 
+    protected virtual async Task<string?> ResolveManagerCustomerIdAsync(
+        string userId,
+        string customerId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var credentials = await _googleOAuthService.GetValidCredentialsAsync(userId, cancellationToken);
+            if (!credentials.Success || string.IsNullOrEmpty(credentials.RefreshToken))
+                return null;
+
+            var accessibleResourceNames = await ListAccessibleCustomerResourceNamesAsync(credentials.RefreshToken, credentials.AccessToken, cancellationToken);
+            var accessibleCustomerIds = accessibleResourceNames
+                .Select(NormalizeCustomerId)
+                .Where(id => !string.IsNullOrEmpty(id))
+                .Select(id => id!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            foreach (var accessibleCustomerId in accessibleCustomerIds)
+            {
+                try
+                {
+                    var accounts = await QueryDirectAdvertiserAccountsAsync(
+                        credentials.RefreshToken,
+                        credentials.AccessToken,
+                        accessibleCustomerId,
+                        cancellationToken);
+
+                    var matched = accounts.FirstOrDefault(a => string.Equals(a.CustomerId, customerId, StringComparison.Ordinal));
+                    if (matched != null && !string.IsNullOrEmpty(matched.ManagerCustomerId))
+                    {
+                        return NormalizeCustomerId(matched.ManagerCustomerId);
+                    }
+                }
+                catch
+                {
+                    // Ignore customers that fail query
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not resolve manager account for customer {CustomerId}.", customerId);
+        }
+
+        return null;
+    }
+
     private async Task<PlatformSyncResultDto> MarkPlatformSyncFailedAsync(
         Platform platform,
         string errorCode,
@@ -1902,17 +2068,74 @@ public class GoogleAdsService : IGoogleAdsService
         Dictionary<string, GoogleAdsCustomerAccountDto> map,
         GoogleAdsCustomerAccountDto incoming)
     {
-        if (!map.TryGetValue(incoming.CustomerId, out var _))
+        if (!map.TryGetValue(incoming.CustomerId, out var existing))
         {
             map[incoming.CustomerId] = incoming;
             return;
         }
 
         // If discovered directly (level 0), prefer direct access over MCC access
-        if (incoming.Level == 0)
+        if (incoming.Level == 0 && existing.Level != 0)
         {
             map[incoming.CustomerId] = incoming;
+            return;
         }
+
+        // If existing is already direct (level 0), direct access takes precedence
+        if (existing.Level == 0)
+        {
+            return;
+        }
+
+        // If both are MCC access, enrich parent manager name if previously missing
+        if (string.IsNullOrEmpty(existing.ManagerAccountName) && !string.IsNullOrEmpty(incoming.ManagerAccountName))
+        {
+            existing.ManagerAccountName = incoming.ManagerAccountName;
+        }
+    }
+
+    /// <summary>
+    /// Checks whether the user's access role is sufficient for Google Ads reporting.
+    /// Allowed: Read-only, Standard, Admin.
+    /// Excluded: Email-only, Billing, or any other insufficient role.
+    /// Null/whitespace is allowed for backward compatibility with existing tests and API discovery.
+    /// </summary>
+    public static bool IsAllowedAccessRole(string? accessRole)
+    {
+        if (string.IsNullOrWhiteSpace(accessRole))
+            return true;
+
+        var cleaned = accessRole.Trim().ToLowerInvariant().Replace("-", "").Replace("_", "").Replace(" ", "");
+
+        // Explicitly exclude Email-only and Billing
+        if (cleaned is "emailonly" or "billing")
+            return false;
+
+        // Explicitly include Read-only, Standard, and Admin
+        if (cleaned is "readonly" or "standard" or "admin")
+            return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Normalizes access role strings to canonical display format.
+    /// </summary>
+    public static string NormalizeAccessRole(string? accessRole)
+    {
+        if (string.IsNullOrWhiteSpace(accessRole))
+            return "Standard";
+
+        var cleaned = accessRole.Trim().ToLowerInvariant().Replace("-", "").Replace("_", "").Replace(" ", "");
+        return cleaned switch
+        {
+            "readonly" => "Read-only",
+            "standard" => "Standard",
+            "admin" => "Admin",
+            "billing" => "Billing",
+            "emailonly" => "Email-only",
+            _ => accessRole.Trim()
+        };
     }
 
     public static string? NormalizeCustomerId(string? rawCustomerId)

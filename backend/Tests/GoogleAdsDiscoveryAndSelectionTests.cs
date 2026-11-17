@@ -331,17 +331,384 @@ public class GoogleAdsDiscoveryAndSelectionTests
         Assert.Equal("111-222-3334", directAdv.FormattedCustomerId);
         Assert.Equal(0, directAdv.Level);
         Assert.Null(directAdv.ManagerCustomerId);
+        Assert.Equal("Direct Access", directAdv.AccessType);
+        Assert.Null(directAdv.ManagerAccountName);
 
         // Scenario 2: Advertiser accounts linked directly under MCC 3674643588 (Level = 1, ManagerCustomerId = 3674643588)
         var alshiakaAdv = Assert.Single(result.Accounts, a => a.CustomerId == "1757564917");
         Assert.Equal("175-756-4917", alshiakaAdv.FormattedCustomerId);
         Assert.Equal("Alshiaka test client acc", alshiakaAdv.DescriptiveName);
         Assert.Equal("3674643588", alshiakaAdv.ManagerCustomerId);
+        Assert.Equal("367-464-3588", alshiakaAdv.FormattedManagerCustomerId);
+        Assert.Equal("Via MCC", alshiakaAdv.AccessType);
+        Assert.Equal("Google Ads Manager (367-464-3588)", alshiakaAdv.ManagerAccountName);
 
         var elzeroAdv = Assert.Single(result.Accounts, a => a.CustomerId == "9750530064");
         Assert.Equal("975-053-0064", elzeroAdv.FormattedCustomerId);
         Assert.Equal("Elzero Test client acc", elzeroAdv.DescriptiveName);
         Assert.Equal("3674643588", elzeroAdv.ManagerCustomerId);
+        Assert.Equal("367-464-3588", elzeroAdv.FormattedManagerCustomerId);
+        Assert.Equal("Via MCC", elzeroAdv.AccessType);
+        Assert.Equal("Google Ads Manager (367-464-3588)", elzeroAdv.ManagerAccountName);
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_DirectReadOnlyAccount_IsIncludedWithDirectAccessLabel()
+    {
+        // Requirement 1 & 2: Direct Read-only account is included and clearly labeled "Direct Access"
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/2223334445" },
+            queryDirectAccountsFunc: _ => new List<GoogleAdsCustomerAccountDto>
+            {
+                new()
+                {
+                    CustomerId = "2223334445",
+                    FormattedCustomerId = "222-333-4445",
+                    DescriptiveName = "Read-Only Direct Account",
+                    IsManager = false,
+                    CurrencyCode = "USD",
+                    ManagerCustomerId = null,
+                    AccessRole = "Read-only",
+                    Level = 0
+                }
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        var account = Assert.Single(result.Accounts);
+        Assert.Equal("2223334445", account.CustomerId);
+        Assert.Equal("222-333-4445", account.FormattedCustomerId);
+        Assert.Equal("Direct Access", account.AccessType);
+        Assert.Equal("Read-only", account.AccessRole);
+        Assert.Null(account.ManagerCustomerId);
+        Assert.Null(account.ManagerAccountName);
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_DirectStandardAndAdminAccounts_AreIncludedWithDirectAccessLabel()
+    {
+        // Requirement 1 & 2: Direct Standard and Admin accounts are included with "Direct Access"
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/3334445556", "customers/4445556667" },
+            queryDirectAccountsFunc: cid => cid switch
+            {
+                "3334445556" => new List<GoogleAdsCustomerAccountDto>
+                {
+                    new()
+                    {
+                        CustomerId = "3334445556",
+                        FormattedCustomerId = "333-444-5556",
+                        DescriptiveName = "Standard Direct Account",
+                        IsManager = false,
+                        CurrencyCode = "USD",
+                        ManagerCustomerId = null,
+                        AccessRole = "Standard",
+                        Level = 0
+                    }
+                },
+                "4445556667" => new List<GoogleAdsCustomerAccountDto>
+                {
+                    new()
+                    {
+                        CustomerId = "4445556667",
+                        FormattedCustomerId = "444-555-6667",
+                        DescriptiveName = "Admin Direct Account",
+                        IsManager = false,
+                        CurrencyCode = "EUR",
+                        ManagerCustomerId = null,
+                        AccessRole = "Admin",
+                        Level = 0
+                    }
+                },
+                _ => Array.Empty<GoogleAdsCustomerAccountDto>()
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        Assert.Equal(2, result.Accounts.Count);
+
+        var std = Assert.Single(result.Accounts, a => a.CustomerId == "3334445556");
+        Assert.Equal("Direct Access", std.AccessType);
+        Assert.Equal("Standard", std.AccessRole);
+        Assert.Null(std.ManagerCustomerId);
+
+        var adm = Assert.Single(result.Accounts, a => a.CustomerId == "4445556667");
+        Assert.Equal("Direct Access", adm.AccessType);
+        Assert.Equal("Admin", adm.AccessRole);
+        Assert.Null(adm.ManagerCustomerId);
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_AccountAccessibleThroughMcc_IsIncludedWithViaMccAndParentInfo()
+    {
+        // Requirement 2 & 3: Account accessible through an MCC shows "Via MCC" and parent MCC name/id
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/5556667778" },
+            queryDirectAccountsFunc: _ => new List<GoogleAdsCustomerAccountDto>
+            {
+                new()
+                {
+                    CustomerId = "5556667778",
+                    FormattedCustomerId = "555-666-7778",
+                    DescriptiveName = "Acme Global MCC",
+                    IsManager = true,
+                    Level = 0
+                },
+                new()
+                {
+                    CustomerId = "6667778889",
+                    FormattedCustomerId = "666-777-8889",
+                    DescriptiveName = "Acme Store Europe",
+                    IsManager = false,
+                    CurrencyCode = "EUR",
+                    ManagerCustomerId = "5556667778",
+                    AccessRole = "Standard",
+                    Level = 1
+                }
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        var account = Assert.Single(result.Accounts);
+        Assert.Equal("6667778889", account.CustomerId);
+        Assert.Equal("666-777-8889", account.FormattedCustomerId);
+        Assert.Equal("Via MCC", account.AccessType);
+        Assert.Equal("5556667778", account.ManagerCustomerId);
+        Assert.Equal("555-666-7778", account.FormattedManagerCustomerId);
+        Assert.Equal("Acme Global MCC", account.ManagerAccountName);
+        Assert.DoesNotContain(result.Accounts, a => a.CustomerId == "5556667778");
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_EmailOnlyAndBillingAccounts_AreExcluded()
+    {
+        // Requirement 1: Exclude Email-only and Billing access accounts from display
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/1000000000" },
+            queryDirectAccountsFunc: _ => new List<GoogleAdsCustomerAccountDto>
+            {
+                new()
+                {
+                    CustomerId = "7778889991",
+                    FormattedCustomerId = "777-888-9991",
+                    DescriptiveName = "Email-Only Client Account",
+                    IsManager = false,
+                    CurrencyCode = "USD",
+                    AccessRole = "Email-only",
+                    Level = 0
+                },
+                new()
+                {
+                    CustomerId = "7778889992",
+                    FormattedCustomerId = "777-888-9992",
+                    DescriptiveName = "Billing-Only Client Account",
+                    IsManager = false,
+                    CurrencyCode = "USD",
+                    AccessRole = "Billing",
+                    Level = 0
+                },
+                new()
+                {
+                    CustomerId = "7778889993",
+                    FormattedCustomerId = "777-888-9993",
+                    DescriptiveName = "Valid Standard Client Account",
+                    IsManager = false,
+                    CurrencyCode = "USD",
+                    AccessRole = "Standard",
+                    Level = 0
+                }
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        var account = Assert.Single(result.Accounts);
+        Assert.Equal("7778889993", account.CustomerId);
+        Assert.Equal("Valid Standard Client Account", account.DescriptiveName);
+        Assert.DoesNotContain(result.Accounts, a => a.CustomerId == "7778889991");
+        Assert.DoesNotContain(result.Accounts, a => a.CustomerId == "7778889992");
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_DuplicateAccountsDiscoveredThroughMultiplePaths_PrefersDirectAccess()
+    {
+        // Requirement 5: Duplicate accounts discovered through multiple paths are deduplicated;
+        // Direct access is preferred over MCC access and not confused.
+        const string duplicateCustomerId = "8889990001";
+
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/9998887776", "customers/" + duplicateCustomerId },
+            queryDirectAccountsFunc: cid => cid switch
+            {
+                "9998887776" => new List<GoogleAdsCustomerAccountDto>
+                {
+                    new()
+                    {
+                        CustomerId = "9998887776",
+                        DescriptiveName = "Manager Account Alpha",
+                        IsManager = true,
+                        Level = 0
+                    },
+                    // Discovered first via MCC (Level 1)
+                    new()
+                    {
+                        CustomerId = duplicateCustomerId,
+                        FormattedCustomerId = "888-999-0001",
+                        DescriptiveName = "Shared Client Account",
+                        IsManager = false,
+                        CurrencyCode = "USD",
+                        ManagerCustomerId = "9998887776",
+                        AccessRole = "Standard",
+                        Level = 1
+                    }
+                },
+                duplicateCustomerId => new List<GoogleAdsCustomerAccountDto>
+                {
+                    // Discovered directly (Level 0)
+                    new()
+                    {
+                        CustomerId = duplicateCustomerId,
+                        FormattedCustomerId = "888-999-0001",
+                        DescriptiveName = "Shared Client Account",
+                        IsManager = false,
+                        CurrencyCode = "USD",
+                        ManagerCustomerId = null,
+                        AccessRole = "Admin",
+                        Level = 0
+                    }
+                },
+                _ => Array.Empty<GoogleAdsCustomerAccountDto>()
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        // Only 1 instance of the duplicate account must be returned
+        var uniqueAccount = Assert.Single(result.Accounts, a => a.CustomerId == duplicateCustomerId);
+        // Direct access must win over MCC access
+        Assert.Equal("Direct Access", uniqueAccount.AccessType);
+        Assert.Null(uniqueAccount.ManagerCustomerId);
+        Assert.Null(uniqueAccount.ManagerAccountName);
+        Assert.Equal(0, uniqueAccount.Level);
+    }
+
+    [Fact]
+    public async Task DiscoverAccessibleAccounts_MultipleMccs_CorrectlyIdentifiesParentMccNameAndId()
+    {
+        // Requirement 6: Correct MCC parent identification across distinct managers
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/1111111110", "customers/2222222220" },
+            queryDirectAccountsFunc: cid => cid switch
+            {
+                "1111111110" => new List<GoogleAdsCustomerAccountDto>
+                {
+                    new()
+                    {
+                        CustomerId = "1111111110",
+                        DescriptiveName = "Manager North America",
+                        IsManager = true,
+                        Level = 0
+                    },
+                    new()
+                    {
+                        CustomerId = "1111111111",
+                        FormattedCustomerId = "111-111-1111",
+                        DescriptiveName = "NA Retail Store",
+                        IsManager = false,
+                        CurrencyCode = "USD",
+                        ManagerCustomerId = "1111111110",
+                        Level = 1
+                    }
+                },
+                "2222222220" => new List<GoogleAdsCustomerAccountDto>
+                {
+                    new()
+                    {
+                        CustomerId = "2222222220",
+                        DescriptiveName = "Manager Middle East",
+                        IsManager = true,
+                        Level = 0
+                    },
+                    new()
+                    {
+                        CustomerId = "2222222222",
+                        FormattedCustomerId = "222-222-2222",
+                        DescriptiveName = "ME Retail Store",
+                        IsManager = false,
+                        CurrencyCode = "AED",
+                        ManagerCustomerId = "2222222220",
+                        Level = 1
+                    }
+                },
+                _ => Array.Empty<GoogleAdsCustomerAccountDto>()
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+
+        var result = await adsService.DiscoverAccessibleAccountsAsync(UserA);
+
+        Assert.True(result.Success);
+        Assert.Equal(2, result.Accounts.Count);
+
+        var naStore = Assert.Single(result.Accounts, a => a.CustomerId == "1111111111");
+        Assert.Equal("Via MCC", naStore.AccessType);
+        Assert.Equal("1111111110", naStore.ManagerCustomerId);
+        Assert.Equal("111-111-1110", naStore.FormattedManagerCustomerId);
+        Assert.Equal("Manager North America", naStore.ManagerAccountName);
+
+        var meStore = Assert.Single(result.Accounts, a => a.CustomerId == "2222222222");
+        Assert.Equal("Via MCC", meStore.AccessType);
+        Assert.Equal("2222222220", meStore.ManagerCustomerId);
+        Assert.Equal("222-222-2220", meStore.FormattedManagerCustomerId);
+        Assert.Equal("Manager Middle East", meStore.ManagerAccountName);
+    }
+
+    [Fact]
+    public async Task AssociateAccountWithClient_EmailOnlyOrBillingAccount_IsRejected()
+    {
+        // Requirement 1 & 5: Attempting to associate an Email-only or Billing account fails
+        var (_, adsService, db, _) = CreateTestHarness(
+            listAccessibleFunc: (_, _) => new[] { "customers/8880001112" },
+            queryDirectAccountsFunc: _ => new List<GoogleAdsCustomerAccountDto>
+            {
+                new()
+                {
+                    CustomerId = "8880001112",
+                    FormattedCustomerId = "888-000-1112",
+                    DescriptiveName = "Billing-Only Account",
+                    IsManager = false,
+                    CurrencyCode = "USD",
+                    AccessRole = "Billing",
+                    Level = 0
+                }
+            });
+
+        await SeedConnectedUserAsync(db, UserA);
+        var client = await SeedClientAsync(db, UserA);
+
+        var result = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto
+            {
+                ClientId = client.Id,
+                CustomerId = "8880001112"
+            });
+
+        Assert.False(result.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.UnauthorizedCustomerAccount, result.ErrorCode);
     }
 
     [Fact]

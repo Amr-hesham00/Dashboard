@@ -65,6 +65,16 @@ public class ClientPlatformDTO
     public DateTimeOffset? LastSyncedAt { get; set; }
 }
 
+public class PlatformMetricsRollupDTO
+{
+    public int PlatformId { get; set; }
+    public int Impressions { get; set; }
+    public int Clicks { get; set; }
+    public int Conversions { get; set; }
+    public double Spend { get; set; }
+    public double Revenue { get; set; }
+}
+
 public class AdminClientsDTO
 {
     public int TotalClients { get; set; }

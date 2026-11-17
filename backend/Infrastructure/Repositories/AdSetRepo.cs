@@ -26,6 +26,7 @@ public class AdSetRepo : GenericRepo<AdSet>, IAdSetRepo
             .Where(adSet => adSet.CampaignId == campaignId)
             .Include(adSet => adSet.Ads)
                 .ThenInclude(ad => ad.DailyMetrics.Where(metric => metric.Date >= startDate && metric.Date <= endDate))
+            .AsSplitQuery()
             .ToListAsync();
     }
 

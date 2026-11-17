@@ -53,10 +53,4 @@ public interface IGoogleAdsService
         int platformId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Synchronizes one specified Google Ads platform by platform ID.
-    /// </summary>
-    Task<PlatformSyncResultDto> SynchronizePlatformAsync(
-        int platformId,
-        CancellationToken cancellationToken = default);
 }

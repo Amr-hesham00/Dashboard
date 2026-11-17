@@ -332,7 +332,35 @@ public class CampaignService : ICampaignService
                 Status = client.Status,
                 BusinessModel = client.BusinessModel,
                 CreatedAt = client.CreatedAt,
-                Notes = client.Notes
+                Notes = client.Notes,
+                ManagerId = client.ManagerId,
+                Platforms = client.Platforms?.Select(p =>
+                {
+                    var pKey = p.PlatformType switch
+                    {
+                        PlatformType.MetaAds => "meta",
+                        PlatformType.GoogleAds => "google",
+                        PlatformType.TikTokAds => "tiktok",
+                        PlatformType.SnapchatAds => "snapchat",
+                        _ => p.PlatformType.ToString().ToLower()
+                    };
+                    var isConnected = p.PlatformType == PlatformType.GoogleAds
+                        ? p.Status == PlatformStatus.Connected && !string.IsNullOrEmpty(p.ExternalAccountId) && p.OAuthConnectionId.HasValue
+                        : p.Status == PlatformStatus.Connected;
+                    return new ClientPlatformDTO
+                    {
+                        Id = p.Id,
+                        PlatformType = p.PlatformType.ToString(),
+                        Key = pKey,
+                        Status = isConnected ? PlatformStatus.Connected.ToString() : PlatformStatus.NotConnected.ToString(),
+                        Connected = isConnected,
+                        AccountId = p.ExternalAccountId,
+                        AccountName = p.AccountName,
+                        ManagerAccountId = p.ManagerAccountId,
+                        OAuthConnectionId = p.OAuthConnectionId,
+                        LastSyncedAt = p.LastSyncedAt
+                    };
+                }).ToList()
             },
 
             Target = targetDto!,

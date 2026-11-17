@@ -219,8 +219,8 @@ public class GoogleAdsController : ControllerBase
     [HttpPost("clients/{clientId:int}/platforms/{platformId:int}/sync")]
     [HttpPost("clients/{clientId:int}/platforms/{platformId:int}/refresh")]
     public async Task<IActionResult> SynchronizePlatform(
-        [FromRoute] int clientId,
         [FromRoute] int platformId,
+        [FromRoute] int clientId = default,
         CancellationToken cancellationToken = default)
     {
         if (_googleAdsService is null)
@@ -229,34 +229,6 @@ public class GoogleAdsController : ControllerBase
         }
 
         var result = await _googleAdsService.SynchronizePlatformAsync(clientId, platformId, cancellationToken);
-        if (!result.Success)
-        {
-            return result.ErrorCode switch
-            {
-                GoogleOAuthErrorCodes.PlatformNotFound => NotFound(result),
-                GoogleOAuthErrorCodes.UnauthorizedClient => StatusCode(StatusCodes.Status403Forbidden, result),
-                GoogleOAuthErrorCodes.SyncAlreadyInProgress => Conflict(result),
-                _ => BadRequest(result)
-            };
-        }
-
-        return Ok(result);
-    }
-
-    /// <summary>
-    /// Synchronizes only the specified Google Ads Platform ID.
-    /// </summary>
-    [HttpPost("platforms/{platformId:int}/refresh")]
-    public async Task<IActionResult> RefreshPlatform(
-        [FromRoute] int platformId,
-        CancellationToken cancellationToken = default)
-    {
-        if (_googleAdsService is null)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
-        }
-
-        var result = await _googleAdsService.SynchronizePlatformAsync(platformId, cancellationToken);
         if (!result.Success)
         {
             return result.ErrorCode switch
@@ -319,8 +291,7 @@ public class GoogleAdsController : ControllerBase
     //------------------------------------------------------------------ 
 
     /// <summary>
-    /// Disconnects the authenticated Dashboard user's Google Ads OAuth connection,
-    /// revoking tokens with Google (best-effort) and removing stored credentials.
+    /// Disconnects and revokes current user Oauth credintials
     /// </summary>
     [HttpDelete("disconnect")]
     public async Task<IActionResult> Disconnect(CancellationToken cancellationToken = default)

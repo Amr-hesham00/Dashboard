@@ -135,6 +135,7 @@ export default function ClientsPage() {
   const [googleAccountsLoading, setGoogleAccountsLoading] = useState(false);
   const [googleAccountsError, setGoogleAccountsError] = useState('');
   const [googleAccounts, setGoogleAccounts] = useState([]);
+  const [expandedMccs, setExpandedMccs] = useState({});
   const [selectedGoogleCustomerId, setSelectedGoogleCustomerId] = useState('');
   const [selectedGoogleClientId, setSelectedGoogleClientId] = useState('');
   const [associatingGoogleAccount, setAssociatingGoogleAccount] = useState(false);
@@ -2191,51 +2192,123 @@ export default function ClientsPage() {
                       <div className="text-center py-5 text-secondary">
                         No Google Ads accounts found for this Google account.
                       </div>
-                    ) : (
-                      <div className="d-flex flex-column gap-2.5">
-                        {googleAccounts.map((acc) => {
-                          const isSelected = selectedGoogleCustomerId === acc.customerId;
-                          return (
-                            <div
-                              key={acc.customerId}
-                              onClick={() => setSelectedGoogleCustomerId(acc.customerId)}
-                              className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
-                                  ? 'border-primary bg-primary-subtle bg-opacity-10'
-                                  : 'bg-body'
-                                }`}
-                              style={{ cursor: 'pointer', padding: '1rem 1.25rem' }}
-                            >
-                              <div className="d-flex align-items-center gap-3 min-w-0">
-                                <input
-                                  type="radio"
-                                  name="googleAdsCustomerAccount"
-                                  className="form-check-input mt-0 flex-shrink-0"
-                                  style={{ width: '1.15rem', height: '1.15rem' }}
-                                  checked={isSelected}
-                                  onChange={() => setSelectedGoogleCustomerId(acc.customerId)}
-                                />
-                                <div className="text-truncate">
-                                  <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
-                                    {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
-                                  </div>
-                                  {acc.associatedClientName && (
-                                    <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
-                                      Linked to {acc.associatedClientName}
-                                    </div>
-                                  )}
+                    ) : (() => {
+                      const directAccounts = googleAccounts.filter((a) => !a.managerCustomerId);
+                      const mccGroups = Object.values(
+                        googleAccounts.reduce((acc, a) => {
+                          if (a.managerCustomerId) {
+                            if (!acc[a.managerCustomerId]) {
+                              acc[a.managerCustomerId] = {
+                                id: a.managerCustomerId,
+                                name: a.managerAccountName || `Manager (${a.formattedManagerCustomerId || a.managerCustomerId})`,
+                                formattedId: a.formattedManagerCustomerId || a.managerCustomerId,
+                                accounts: [],
+                              };
+                            }
+                            acc[a.managerCustomerId].accounts.push(a);
+                          }
+                          return acc;
+                        }, {})
+                      );
+
+                      const renderRow = (acc) => {
+                        const isSelected = selectedGoogleCustomerId === acc.customerId;
+                        return (
+                          <div
+                            key={acc.customerId}
+                            onClick={() => setSelectedGoogleCustomerId(acc.customerId)}
+                            className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${
+                              isSelected
+                                ? 'border-primary bg-primary-subtle bg-opacity-10'
+                                : 'bg-body'
+                            }`}
+                            style={{ cursor: 'pointer', padding: '1rem 1.25rem' }}
+                          >
+                            <div className="d-flex align-items-center gap-3 min-w-0">
+                              <input
+                                type="radio"
+                                name="googleAdsCustomerAccount"
+                                className="form-check-input mt-0 flex-shrink-0"
+                                style={{ width: '1.15rem', height: '1.15rem' }}
+                                checked={isSelected}
+                                onChange={() => setSelectedGoogleCustomerId(acc.customerId)}
+                              />
+                              <div className="text-truncate">
+                                <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
+                                  {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
                                 </div>
+                                {acc.associatedClientName && (
+                                  <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
+                                    Linked to {acc.associatedClientName}
+                                  </div>
+                                )}
                               </div>
-                              <span
-                                className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
-                                style={{ fontSize: '0.88rem' }}
-                              >
-                                {acc.formattedCustomerId || acc.customerId}
-                              </span>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                            <span
+                              className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
+                              style={{ fontSize: '0.88rem' }}
+                            >
+                              {acc.formattedCustomerId || acc.customerId}
+                            </span>
+                          </div>
+                        );
+                      };
+
+                      return (
+                        <div className="d-flex flex-column gap-2.5">
+                          {directAccounts.map(renderRow)}
+
+                          {mccGroups.map((group) => {
+                            const isExpanded = expandedMccs[group.id] !== false;
+                            return (
+                              <div key={group.id} className="d-flex flex-column gap-2">
+                                <div
+                                  onClick={() => setExpandedMccs((prev) => ({ ...prev, [group.id]: prev[group.id] === false }))}
+                                  className="border rounded-4 d-flex align-items-center justify-content-between gap-3 bg-light-subtle transition-all"
+                                  style={{ cursor: 'pointer', padding: '0.9rem 1.25rem', userSelect: 'none' }}
+                                >
+                                  <div className="d-flex align-items-center gap-2.5 min-w-0">
+                                    <svg
+                                      xmlns="http://www.w3.org/2000/svg"
+                                      width="16"
+                                      height="16"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="2.5"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className="text-secondary flex-shrink-0"
+                                      style={{
+                                        transform: isExpanded ? 'rotate(90deg)' : 'none',
+                                        transition: 'transform 0.15s ease',
+                                      }}
+                                    >
+                                      <polyline points="9 18 15 12 9 6" />
+                                    </svg>
+                                    <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
+                                      {group.name}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
+                                    style={{ fontSize: '0.88rem' }}
+                                  >
+                                    {group.formattedId}
+                                  </span>
+                                </div>
+
+                                {isExpanded && (
+                                  <div className="d-flex flex-column gap-2 ps-4">
+                                    {group.accounts.map(renderRow)}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
