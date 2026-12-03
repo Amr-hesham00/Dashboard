@@ -133,11 +133,12 @@ function getPlatformLogo(platformKey, size = 20) {
       );
     case 'google':
       return (
-        <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" title="Google Ads">
-          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-          <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+        <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid" title="Google Ads">
+          <g>
+            <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+            <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+            <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+          </g>
         </svg>
       );
     case 'snapchat':
@@ -312,11 +313,12 @@ const TABS = [
     key: 'google',
     label: 'Google Ads',
     icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24">
-        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid">
+        <g>
+          <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+          <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+          <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+        </g>
       </svg>
     ),
   },
@@ -673,83 +675,102 @@ export default function ClientDetailsPage() {
 
   // ─── Fetch Shared Client Info (Header, targets, static options) ────
   const sharedClientLoadedRef = useRef(null);
+  const sharedClientPromiseRef = useRef({});
 
   const loadSharedClientInfo = useCallback(async (clientIdToLoad, explicitClientData = null) => {
     if (!clientIdToLoad || clientIdToLoad === 'cli-101') return null;
-    try {
-      const [statusList, currList, usersList] = await Promise.all([
-        getClientStatusesApi().catch(() => ['Active', 'Inactive', 'Lead', 'Archived']),
-        getClientCurrenciesApi().catch(() => ['USD', 'EUR', 'EGP', 'AED', 'SAR', 'KWD', 'QAR']),
-        getUsersApi().catch(() => []),
-      ]);
-
-      if (Array.isArray(statusList) && statusList.length) setStatuses(statusList);
-      if (Array.isArray(currList) && currList.length) setCurrencies(currList);
-      if (Array.isArray(usersList)) setUsers(usersList);
-
-      const clientData = explicitClientData;
-      if (clientData) {
-        const rawClientObj = clientData?.client || clientData;
-        const normalized = {
-          ...rawClientObj,
-          id: rawClientObj?.id ?? rawClientObj?.clientId ?? clientIdToLoad,
-          clientId: rawClientObj?.clientId ?? rawClientObj?.id ?? clientIdToLoad,
-          externalId: rawClientObj?.externalId ?? null,
-          companyName: rawClientObj?.companyName || rawClientObj?.name || '',
-          platforms: clientData.platforms || rawClientObj?.platforms || [],
-        };
-        setClient((prev) => ({
-          ...(prev || {}),
-          ...normalized,
-          platforms: normalized.platforms || prev?.platforms || [],
-        }));
-
-        if (Array.isArray(normalized.platforms)) {
-          setPlatformsState((prev) => {
-            const next = { ...prev };
-            normalized.platforms.forEach((p) => {
-              const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
-              if (k) {
-                const current = next[k] || {};
-                next[k] = {
-                  ...current,
-                  connected: p.connected !== undefined ? p.connected : (p.status === 'Connected'),
-                  accountId: p.accountId || current.accountId,
-                  lastSyncedAt: p.lastSyncedAt || current.lastSyncedAt || null,
-                  lastSyncDate: p.lastSyncedAt ? new Date(p.lastSyncedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : current.lastSyncDate,
-                };
-              }
-            });
-            return next;
-          });
-        }
-
-        const found = usersList?.find((u) => String(u.id) === String(normalized?.managerId));
-        setManager(found || (normalized?.managerId ? { id: normalized.managerId, userName: normalized.managerName || 'Account Manager', email: '', firstName: '', lastName: '' } : null));
-
-        if (normalized?.notes) {
-          setNotes([
-            {
-              id: 'note-1',
-              text: normalized.notes,
-              author: normalized.managerName || 'Account Manager',
-              role: 'Manager',
-              date: normalized.createdAt ? new Date(normalized.createdAt).toLocaleDateString() : 'Initial Note',
-            },
-          ]);
-        }
-        return normalized;
-      }
-      return null;
-    } catch (err) {
-      console.error('Failed to load shared client info:', err);
-      return null;
+    if (!explicitClientData && sharedClientPromiseRef.current[clientIdToLoad]) {
+      return sharedClientPromiseRef.current[clientIdToLoad];
     }
+
+    const fetchPromise = (async () => {
+      try {
+        const [statusList, currList, usersList] = await Promise.all([
+          getClientStatusesApi().catch(() => ['Active', 'Inactive', 'Lead', 'Archived']),
+          getClientCurrenciesApi().catch(() => ['USD', 'EUR', 'EGP', 'AED', 'SAR', 'KWD', 'QAR']),
+          getUsersApi().catch(() => []),
+        ]);
+
+        if (Array.isArray(statusList) && statusList.length) setStatuses(statusList);
+        if (Array.isArray(currList) && currList.length) setCurrencies(currList);
+        if (Array.isArray(usersList)) setUsers(usersList);
+
+        const clientData = explicitClientData || (await getClientByIdApi(clientIdToLoad).catch(() => null));
+        if (clientData) {
+          const rawClientObj = clientData?.client || clientData;
+          const normalized = {
+            ...rawClientObj,
+            id: rawClientObj?.id ?? rawClientObj?.clientId ?? clientIdToLoad,
+            clientId: rawClientObj?.clientId ?? rawClientObj?.id ?? clientIdToLoad,
+            externalId: rawClientObj?.externalId ?? null,
+            companyName: rawClientObj?.companyName || rawClientObj?.name || '',
+            platforms: clientData.platforms || rawClientObj?.platforms || [],
+          };
+          setClient((prev) => ({
+            ...(prev || {}),
+            ...normalized,
+            platforms: normalized.platforms?.length ? normalized.platforms : (prev?.platforms || []),
+          }));
+
+          if (Array.isArray(normalized.platforms) && normalized.platforms.length > 0) {
+            setPlatformsState((prev) => {
+              const next = { ...prev };
+              normalized.platforms.forEach((p) => {
+                const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
+                if (k) {
+                  const current = next[k] || {};
+                  next[k] = {
+                    ...current,
+                    connected: p.connected !== undefined ? p.connected : (p.status === 'Connected'),
+                    accountId: p.accountId || current.accountId,
+                    lastSyncedAt: p.lastSyncedAt || current.lastSyncedAt || null,
+                    lastSyncDate: p.lastSyncedAt ? new Date(p.lastSyncedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : current.lastSyncDate,
+                  };
+                }
+              });
+              return next;
+            });
+          }
+
+          const found = usersList?.find((u) => String(u.id) === String(normalized?.managerId));
+          setManager(found || (normalized?.managerId ? { id: normalized.managerId, userName: normalized.managerName || 'Account Manager', email: '', firstName: '', lastName: '' } : null));
+
+          if (normalized?.notes) {
+            setNotes([
+              {
+                id: 'note-1',
+                text: normalized.notes,
+                author: normalized.managerName || 'Account Manager',
+                role: 'Manager',
+                date: normalized.createdAt ? new Date(normalized.createdAt).toLocaleDateString() : 'Initial Note',
+              },
+            ]);
+          }
+          return normalized;
+        }
+        return null;
+      } catch (err) {
+        console.error('Failed to load shared client info:', err);
+        return null;
+      } finally {
+        if (!explicitClientData) {
+          delete sharedClientPromiseRef.current[clientIdToLoad];
+        }
+      }
+    })();
+
+    if (!explicitClientData) {
+      sharedClientPromiseRef.current[clientIdToLoad] = fetchPromise;
+    }
+    return fetchPromise;
   }, []);
 
   // ─── Fetch Overview Tab Data ─────────────────────────────────────
   const loadOverviewData = useCallback(async (forceRefresh = false) => {
-    if (!id || id === 'cli-101') return;
+    if (!id || id === 'cli-101') {
+      setLoading(false);
+      return;
+    }
     const startDate = periodConfig.startDate || null;
     const endDate = periodConfig.endDate || null;
     const cacheKey = `${id}_overview_${startDate || ''}_${endDate || ''}`;
@@ -764,6 +785,7 @@ export default function ClientDetailsPage() {
         setTargetSettings(cached.target);
         setTargetFormData(cached.target);
       }
+      setLoading(false);
       return;
     }
 
@@ -779,12 +801,16 @@ export default function ClientDetailsPage() {
 
         let finalClient = overviewData?.client || null;
         if (!finalClient) {
+          finalClient = await loadSharedClientInfo(id);
+        }
+        if (!finalClient) {
           setError(`Client with ID ${id} not found.`);
           setClient(null);
           return;
         }
 
         if (overviewData?.client) {
+          sharedClientLoadedRef.current = id;
           loadSharedClientInfo(id, overviewData.client);
         }
 
@@ -915,7 +941,8 @@ export default function ClientDetailsPage() {
     const fetchPromise = (async () => {
       try {
         // Resolve platformId from client.platforms or overviewPlatformRows or fetch client details if missing
-        let currentClient = clientRef.current;
+        const isSameClient = String(clientRef.current?.id ?? clientRef.current?.clientId) === String(id);
+        let currentClient = isSameClient ? clientRef.current : null;
         let platformRecord = currentClient?.platforms?.find((p) => {
           const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
           return k === platformKey;
@@ -924,7 +951,7 @@ export default function ClientDetailsPage() {
         let platformId = platformRecord?.id ?? platformRecord?.platformId;
 
         // Check overviewPlatformRows if not found in currentClient.platforms
-        if (!platformId && Array.isArray(overviewPlatformRowsRef.current)) {
+        if (!platformId && isSameClient && Array.isArray(overviewPlatformRowsRef.current)) {
           const row = overviewPlatformRowsRef.current.find((r) => {
             const k = mapPlatformTypeToKey(r.platformName ?? r.platformType);
             return k === platformKey;
@@ -943,12 +970,24 @@ export default function ClientDetailsPage() {
 
         // If still not resolved, attempt to load full client details from backend
         if (!platformId) {
+          sharedClientLoadedRef.current = id;
           currentClient = await loadSharedClientInfo(id);
           platformRecord = currentClient?.platforms?.find((p) => {
             const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
             return k === platformKey;
           });
           platformId = platformRecord?.id ?? platformRecord?.platformId;
+        }
+
+        const hasValidClient = Boolean(currentClient || (String(clientRef.current?.id ?? clientRef.current?.clientId) === String(id)));
+        if (!hasValidClient) {
+          const notFoundMsg = `Client with ID ${id} not found.`;
+          setError(notFoundMsg);
+          setPlatformTabState((prev) => ({
+            ...prev,
+            [platformKey]: { loading: false, error: notFoundMsg, data: null },
+          }));
+          return;
         }
 
         if (!platformId) {
@@ -1049,23 +1088,46 @@ export default function ClientDetailsPage() {
     return fetchPromise;
   }, [id, periodConfig.startDate, periodConfig.endDate, loadSharedClientInfo]);
 
-  // Initial client load & reload on id change
+  // Initial client load & reload on id change (only needed immediately when starting on a non-overview tab)
   useEffect(() => {
-    if (id && sharedClientLoadedRef.current !== id) {
+    if (id && sharedClientLoadedRef.current !== id && activeTab !== 'overview') {
       sharedClientLoadedRef.current = id;
-      loadSharedClientInfo(id);
+      loadSharedClientInfo(id)
+        .then((loaded) => {
+          const isSameClient = String(clientRef.current?.id ?? clientRef.current?.clientId) === String(id);
+          if (!loaded && !isSameClient) {
+            setError(`Client with ID ${id} not found.`);
+          }
+        })
+        .finally(() => {
+          setLoading(false);
+        });
     }
-  }, [id, loadSharedClientInfo]);
+  }, [id, activeTab, loadSharedClientInfo]);
 
   // ─── Lazy Loading Effect: only load active tab's data ─────────────
   useEffect(() => {
-    if (!id || id === 'cli-101') return;
+    if (!id || id === 'cli-101') {
+      setLoading(false);
+      return;
+    }
     if (activeTab === 'overview') {
       loadOverviewData();
     } else if (['meta', 'google', 'snapchat', 'tiktok'].includes(activeTab)) {
-      loadPlatformData(activeTab);
+      loadPlatformData(activeTab).finally(() => setLoading(false));
+    } else if (String(clientRef.current?.id ?? clientRef.current?.clientId) === String(id)) {
+      setLoading(false);
+    } else {
+      loadSharedClientInfo(id)
+        .then((loaded) => {
+          const isSameClient = String(clientRef.current?.id ?? clientRef.current?.clientId) === String(id);
+          if (!loaded && !isSameClient) {
+            setError(`Client with ID ${id} not found.`);
+          }
+        })
+        .finally(() => setLoading(false));
     }
-  }, [activeTab, id, periodConfig.startDate, periodConfig.endDate, loadOverviewData, loadPlatformData]);
+  }, [activeTab, id, periodConfig.startDate, periodConfig.endDate, loadOverviewData, loadPlatformData, loadSharedClientInfo]);
 
   const handleRefreshPlatform = async (platformKey) => {
     setPlatformRefreshing((prev) => ({ ...prev, [platformKey]: true }));
@@ -2443,11 +2505,10 @@ export default function ClientDetailsPage() {
                       <button
                         key={curr}
                         type="button"
-                        className={`dropdown-item px-3 py-2 rounded-2 d-flex align-items-center justify-content-between my-0.5 ${
-                          isSelected
+                        className={`dropdown-item px-3 py-2 rounded-2 d-flex align-items-center justify-content-between my-0.5 ${isSelected
                             ? 'bg-primary text-white fw-bold shadow-xs'
                             : 'text-body-emphasis fw-semibold'
-                        }`}
+                          }`}
                         style={{ fontSize: '0.88rem' }}
                         onClick={() => handleReportingCurrencyChange(curr)}
                       >

@@ -27,13 +27,6 @@ public class ClientRepo : GenericRepo<Client>, IClientRepo
             .AsNoTracking()
             .Include(c => c.Platforms)
                 .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AdSets)
-                        .ThenInclude(adset => adset.Ads)
-                            .ThenInclude(ad => ad.DailyMetrics)
-            .Include(c => c.Platforms)
-                .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AssetGroups)
-                        .ThenInclude(ag => ag.DailyMetrics)
             .Include(c => c.Target)
             .Include(c => c.Assignments)
             .AsSplitQuery()
@@ -58,13 +51,6 @@ public class ClientRepo : GenericRepo<Client>, IClientRepo
             .AsNoTracking()
             .Include(c => c.Platforms)
                 .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AdSets)
-                        .ThenInclude(adset => adset.Ads)
-                            .ThenInclude(ad => ad.DailyMetrics)
-            .Include(c => c.Platforms)
-                .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AssetGroups)
-                        .ThenInclude(ag => ag.DailyMetrics)
             .Include(c => c.Target)
             .Include(c => c.Assignments)
             .AsSplitQuery()
@@ -77,17 +63,71 @@ public class ClientRepo : GenericRepo<Client>, IClientRepo
             .AsNoTracking()
             .Include(c => c.Platforms)
                 .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AdSets)
-                        .ThenInclude(adset => adset.Ads)
-                            .ThenInclude(ad => ad.DailyMetrics)
-            .Include(c => c.Platforms)
-                .ThenInclude(p => p.Campaigns)
-                    .ThenInclude(camp => camp.AssetGroups)
-                        .ThenInclude(ag => ag.DailyMetrics)
             .Include(c => c.Target)
             .Include(c => c.Assignments)
             .AsSplitQuery()
             .FirstOrDefaultAsync(c => c.Id == id);
+    }
+
+    public async Task<Dictionary<int, PlatformMetricsRollupDTO>> GetPlatformMetricsRollupAsync(IEnumerable<int> platformIds)
+    {
+        var ids = platformIds?.Distinct().ToList() ?? new List<int>();
+        var result = new Dictionary<int, PlatformMetricsRollupDTO>();
+        if (ids.Count == 0)
+            return result;
+
+        var adMetrics = await context.AdDailyMetrics
+            .AsNoTracking()
+            .Where(m => ids.Contains(m.Ad.Adset.Campaign.PlatformId))
+            .GroupBy(m => m.Ad.Adset.Campaign.PlatformId)
+            .Select(g => new PlatformMetricsRollupDTO
+            {
+                PlatformId = g.Key,
+                Impressions = g.Sum(m => m.Impressions),
+                Clicks = g.Sum(m => m.Clicks),
+                Conversions = g.Sum(m => m.Conversions),
+                Spend = g.Sum(m => m.Spend),
+                Revenue = g.Sum(m => m.Revenue)
+            })
+            .ToListAsync();
+
+        foreach (var item in adMetrics)
+        {
+            result[item.PlatformId] = item;
+        }
+
+        var agMetrics = await context.DailyAssetGroupMetrics
+            .AsNoTracking()
+            .Where(m => ids.Contains(m.AssetGroup.Campaign.PlatformId))
+            .GroupBy(m => m.AssetGroup.Campaign.PlatformId)
+            .Select(g => new PlatformMetricsRollupDTO
+            {
+                PlatformId = g.Key,
+                Impressions = g.Sum(m => m.Impressions),
+                Clicks = g.Sum(m => m.Clicks),
+                Conversions = g.Sum(m => m.Conversions),
+                Spend = g.Sum(m => m.Spend),
+                Revenue = g.Sum(m => m.Revenue)
+            })
+            .ToListAsync();
+
+        foreach (var item in agMetrics)
+        {
+            if (result.TryGetValue(item.PlatformId, out var existing))
+            {
+                existing.Impressions += item.Impressions;
+                existing.Clicks += item.Clicks;
+                existing.Conversions += item.Conversions;
+                existing.Spend += item.Spend;
+                existing.Revenue += item.Revenue;
+            }
+            else
+            {
+                result[item.PlatformId] = item;
+            }
+        }
+
+        return result;
     }
 
     public async Task<IEnumerable<ClientLookupDTO>?> GetClientLookupAsync(string userId)

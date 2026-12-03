@@ -34,10 +34,29 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
                .HasMaxLength(100);
 
         builder.Property(p => p.LastSyncStatus)
+               .HasConversion<string>()
                .HasMaxLength(50);
 
         builder.Property(p => p.LastSyncError)
                .HasMaxLength(1000);
+
+        builder.Property(p => p.SyncRangeStartDate)
+               .HasColumnType("date");
+
+        builder.Property(p => p.SyncRangeEndDate)
+               .HasColumnType("date");
+
+        builder.Property(p => p.LastCompletedChunkEndDate)
+               .HasColumnType("date");
+
+        builder.Property(p => p.BackfillRangeStartDate)
+               .HasColumnType("date");
+
+        builder.Property(p => p.BackfillRangeEndDate)
+               .HasColumnType("date");
+
+        builder.Property(p => p.LastCompletedBackfillChunkEndDate)
+               .HasColumnType("date");
 
         builder.HasIndex(p => new { p.PlatformType, p.ExternalAccountId });
 

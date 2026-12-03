@@ -16,8 +16,16 @@ public class Platform
 
     public DateTimeOffset? LastSyncedAt { get; set; }
     public DateTimeOffset? LastBackfillAt { get; set; }
-    public string? LastSyncStatus { get; set; }
+    public SyncStatus? LastSyncStatus { get; set; }
     public string? LastSyncError { get; set; }
+
+    public DateOnly? SyncRangeStartDate { get; set; }
+    public DateOnly? SyncRangeEndDate { get; set; }
+    public DateOnly? LastCompletedChunkEndDate { get; set; }
+
+    public DateOnly? BackfillRangeStartDate { get; set; }
+    public DateOnly? BackfillRangeEndDate { get; set; }
+    public DateOnly? LastCompletedBackfillChunkEndDate { get; set; }
 
     public int? OAuthConnectionId { get; set; }
     public OAuthConnection? OAuthConnection { get; set; }

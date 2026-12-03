@@ -92,6 +92,8 @@ public class ClientInfoDTO
     public BusinessModel BusinessModel { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public string? Notes { get; set; }
+    public string? ManagerId { get; set; }
+    public List<ClientPlatformDTO>? Platforms { get; set; }
 }
 
 

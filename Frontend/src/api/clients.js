@@ -30,11 +30,11 @@ export async function getClientLookupApi(forceRefresh = false) {
   if (!forceRefresh && clientLookupCache) {
     return clientLookupCache;
   }
-  if (!forceRefresh && clientLookupInFlightPromise) {
+  if (clientLookupInFlightPromise) {
     return clientLookupInFlightPromise;
   }
 
-  clientLookupInFlightPromise = (async () => {
+  const promise = (async () => {
     try {
       const response = await apiFetch(`${API_BASE_URL}/Client/lookup`);
       if (!response.ok) {
@@ -53,11 +53,14 @@ export async function getClientLookupApi(forceRefresh = false) {
       clientLookupCache = result;
       return result;
     } finally {
-      clientLookupInFlightPromise = null;
+      if (clientLookupInFlightPromise === promise) {
+        clientLookupInFlightPromise = null;
+      }
     }
   })();
 
-  return clientLookupInFlightPromise;
+  clientLookupInFlightPromise = promise;
+  return promise;
 }
 
 /**
@@ -69,11 +72,11 @@ export async function getClientsApi(forceRefresh = false) {
   if (!forceRefresh && clientsCache) {
     return clientsCache;
   }
-  if (!forceRefresh && clientsInFlightPromise) {
+  if (clientsInFlightPromise) {
     return clientsInFlightPromise;
   }
 
-  clientsInFlightPromise = (async () => {
+  const promise = (async () => {
     try {
       const response = await apiFetch(`${API_BASE_URL}/Client`);
       if (!response.ok) {
@@ -87,11 +90,14 @@ export async function getClientsApi(forceRefresh = false) {
       clientsCache = result;
       return result;
     } finally {
-      clientsInFlightPromise = null;
+      if (clientsInFlightPromise === promise) {
+        clientsInFlightPromise = null;
+      }
     }
   })();
 
-  return clientsInFlightPromise;
+  clientsInFlightPromise = promise;
+  return promise;
 }
 
 /**

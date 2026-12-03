@@ -96,7 +96,7 @@ public class PlatformService : IPlatformService
             OAuthConnectionId = platform.OAuthConnectionId,
             LastSyncedAt = platform.LastSyncedAt,
             LastBackfillAt = platform.LastBackfillAt,
-            LastSyncStatus = platform.LastSyncStatus,
+            LastSyncStatus = platform.LastSyncStatus?.ToString(),
             LastSyncError = platform.LastSyncError,
             CampaignsCount = pCampaigns.Count
         };

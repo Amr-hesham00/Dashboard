@@ -13,6 +13,27 @@ try {
 }
 
 const API_BASE_URL = '/api';
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+
+function fetchWithTimeout(url, options = {}) {
+  if (options.signal) {
+    return fetch(url, options);
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  return fetch(url, { ...options, signal: controller.signal })
+    .catch((err) => {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Request timed out. Please try again.');
+      }
+      throw err;
+    })
+    .finally(() => {
+      clearTimeout(timeoutId);
+    });
+}
 
 // Subscribers for auth state changes (e.g. background token refresh or logout)
 const authSubscribers = new Set();
@@ -131,7 +152,7 @@ export async function refreshTokenApi() {
 
   refreshPromise = (async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/User/refresh-token`, {
+      const response = await fetchWithTimeout(`${API_BASE_URL}/User/refresh-token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -175,7 +196,7 @@ export async function refreshTokenApi() {
  * Authenticate user with email/username and password
  */
 export async function loginApi(credentials) {
-  const response = await fetch(`${API_BASE_URL}/User/login`, {
+  const response = await fetchWithTimeout(`${API_BASE_URL}/User/login`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -208,7 +229,7 @@ export async function loginApi(credentials) {
  */
 export async function logoutApi() {
   try {
-    await fetch(`${API_BASE_URL}/User/Logout`, {
+    await fetchWithTimeout(`${API_BASE_URL}/User/Logout`, {
       method: 'POST',
       headers: getAuthHeaders(),
       credentials: 'include',
@@ -226,7 +247,7 @@ export async function logoutApi() {
  * Register a new Manager (Admin only)
  */
 export async function registerManagerApi(managerData) {
-  const response = await fetch(`${API_BASE_URL}/User`, {
+  const response = await fetchWithTimeout(`${API_BASE_URL}/User`, {
     method: 'POST',
     headers: getAuthHeaders(),
     credentials: 'include',
@@ -291,7 +312,7 @@ async function rawApiFetch(url, options = {}) {
     },
   };
 
-  let response = await fetch(url, fetchOptions);
+  let response = await fetchWithTimeout(url, fetchOptions);
 
   // If 401 Unauthorized and not already retried and not an auth route
   if (
@@ -311,7 +332,7 @@ async function rawApiFetch(url, options = {}) {
         ...customHeaders,
       };
 
-      response = await fetch(url, {
+      response = await fetchWithTimeout(url, {
         ...options,
         _isRetry: true,
         credentials: 'include',

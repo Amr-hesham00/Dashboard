@@ -203,3 +203,13 @@ public class UpdateReportingCurrencyDTO
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public Currency Currency { get; set; }
 }
+
+public class PlatformMetricsRollupDTO
+{
+    public int PlatformId { get; set; }
+    public int Impressions { get; set; }
+    public int Clicks { get; set; }
+    public int Conversions { get; set; }
+    public double Spend { get; set; }
+    public double Revenue { get; set; }
+}

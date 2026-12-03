@@ -49,6 +49,9 @@ public class ClientService : IClientService
 
         if (client.Platforms != null)
         {
+            var platformIds = client.Platforms.Select(p => p.Id).ToList();
+            var rollups = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(platformIds) ?? new Dictionary<int, PlatformMetricsRollupDTO>();
+
             foreach (var platform in client.Platforms)
             {
                 var platformKey = platform.PlatformType switch
@@ -80,65 +83,25 @@ public class ClientService : IClientService
                     LastSyncedAt = platform.LastSyncedAt
                 });
 
-                if (platform.Campaigns == null) continue;
-
-                foreach (var campaign in platform.Campaigns)
+                if (platform.Campaigns != null)
                 {
-                    if (campaign.Status == CampaignStatus.Active)
-                        clientActiveCampaigns++;
+                    clientActiveCampaigns += platform.Campaigns.Count(c => c.Status == CampaignStatus.Active);
+                }
 
-                    if (campaign.AdSets != null)
+                if (rollups.TryGetValue(platform.Id, out var rollup))
+                {
+                    clientImpressions += rollup.Impressions;
+                    clientClicks += rollup.Clicks;
+                    clientConversions += rollup.Conversions;
+
+                    double crossRate = 1.0;
+                    if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
                     {
-                        foreach (var adSet in campaign.AdSets)
-                        {
-                            if (adSet.Ads == null) continue;
-
-                            foreach (var ad in adSet.Ads)
-                            {
-                                if (ad.DailyMetrics == null) continue;
-
-                                foreach (var metric in ad.DailyMetrics)
-                                {
-                                    clientImpressions += metric.Impressions;
-                                    clientClicks += metric.Clicks;
-                                    clientConversions += metric.Conversions;
-
-                                    double crossRate = 1.0;
-                                    if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
-                                    {
-                                        crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
-                                    }
-
-                                    clientSpend += metric.Spend * crossRate;
-                                    clientRevenue += metric.Revenue * crossRate;
-                                }
-                            }
-                        }
+                        crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
                     }
 
-                    if (campaign.AssetGroups != null)
-                    {
-                        foreach (var ag in campaign.AssetGroups)
-                        {
-                            if (ag.DailyMetrics == null) continue;
-
-                            foreach (var metric in ag.DailyMetrics)
-                            {
-                                clientImpressions += metric.Impressions;
-                                clientClicks += metric.Clicks;
-                                clientConversions += metric.Conversions;
-
-                                double crossRate = 1.0;
-                                if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
-                                {
-                                    crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
-                                }
-
-                                clientSpend += metric.Spend * crossRate;
-                                clientRevenue += metric.Revenue * crossRate;
-                            }
-                        }
-                    }
+                    clientSpend += rollup.Spend * crossRate;
+                    clientRevenue += rollup.Revenue * crossRate;
                 }
             }
         }
@@ -372,6 +335,15 @@ public class ClientService : IClientService
         var rateCache = new Dictionary<(Currency, Currency), double>();
         var rows = new List<ManagerClientsTable>();
 
+        var allPlatformIds = clients
+            .Where(c => c.Platforms != null)
+            .SelectMany(c => c.Platforms!)
+            .Select(p => p.Id)
+            .Distinct()
+            .ToList();
+
+        var rollups = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(allPlatformIds) ?? new Dictionary<int, PlatformMetricsRollupDTO>();
+
         foreach (var client in clients)
         {
             int clientActiveCampaigns = 0;
@@ -413,63 +385,23 @@ public class ClientService : IClientService
                         LastSyncedAt = platform.LastSyncedAt
                     });
 
-                    if (platform.Campaigns == null) continue;
-
-                    foreach (var campaign in platform.Campaigns)
+                    if (platform.Campaigns != null)
                     {
-                        if (campaign.Status == CampaignStatus.Active)
+                        clientActiveCampaigns += platform.Campaigns.Count(c => c.Status == CampaignStatus.Active);
+                    }
+
+                    if (rollups.TryGetValue(platform.Id, out var rollup))
+                    {
+                        clientConversions += rollup.Conversions;
+
+                        double crossRate = 1.0;
+                        if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
                         {
-                            clientActiveCampaigns++;
+                            crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
                         }
 
-                        if (campaign.AdSets != null)
-                        {
-                            foreach (var adSet in campaign.AdSets)
-                            {
-                                if (adSet.Ads == null) continue;
-
-                                foreach (var ad in adSet.Ads)
-                                {
-                                    if (ad.DailyMetrics == null) continue;
-
-                                    foreach (var metric in ad.DailyMetrics)
-                                    {
-                                        clientConversions += metric.Conversions;
-
-                                        double crossRate = 1.0;
-                                        if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
-                                        {
-                                            crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
-                                        }
-
-                                        clientSpend += metric.Spend * crossRate;
-                                        clientRevenue += metric.Revenue * crossRate;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (campaign.AssetGroups != null)
-                        {
-                            foreach (var ag in campaign.AssetGroups)
-                            {
-                                if (ag.DailyMetrics == null) continue;
-
-                                foreach (var metric in ag.DailyMetrics)
-                                {
-                                    clientConversions += metric.Conversions;
-
-                                    double crossRate = 1.0;
-                                    if (_exchangeRateService != null && platform.Currency != client.UnitCurrency)
-                                    {
-                                        crossRate = await GetCrossRateAsync(platform.Currency, client.UnitCurrency, rateCache);
-                                    }
-
-                                    clientSpend += metric.Spend * crossRate;
-                                    clientRevenue += metric.Revenue * crossRate;
-                                }
-                            }
-                        }
+                        clientSpend += rollup.Spend * crossRate;
+                        clientRevenue += rollup.Revenue * crossRate;
                     }
                 }
             }

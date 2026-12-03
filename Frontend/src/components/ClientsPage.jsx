@@ -61,11 +61,12 @@ const AD_PLATFORMS = [
     color: '#4285F4',
     bgSubtle: 'rgba(66, 133, 244, 0.08)',
     icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">
-        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid">
+        <g>
+          <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+          <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+          <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+        </g>
       </svg>
     ),
   },
@@ -141,6 +142,24 @@ export default function ClientsPage() {
   const [pendingGoogleConfirm, setPendingGoogleConfirm] = useState(null);
   const [showDisconnectOAuthConfirm, setShowDisconnectOAuthConfirm] = useState(false);
   const [disconnectingOAuth, setDisconnectingOAuth] = useState(false);
+  const googleConnectAttemptRef = useRef(0);
+  const googleRedirectingRef = useRef(false);
+
+  const resetGoogleConnectingState = () => {
+    googleConnectAttemptRef.current += 1;
+    googleRedirectingRef.current = false;
+    setGoogleConnecting(false);
+    setConnectingPlatform('');
+    try {
+      sessionStorage.removeItem('pending_google_client_id');
+      sessionStorage.removeItem('pending_google_client');
+    } catch { }
+  };
+
+  const closeConnectModal = () => {
+    resetGoogleConnectingState();
+    setConnectClient(null);
+  };
   const [activeDropdownClient, setActiveDropdownClient] = useState(null);
   const [dropdownPos, setDropdownPos] = useState({ top: 0, right: 0 });
 
@@ -467,8 +486,10 @@ export default function ClientsPage() {
       setUsers(userList || []);
       if (Array.isArray(statusList) && statusList.length) setStatuses(statusList);
       if (Array.isArray(currList) && currList.length) setCurrencies(currList);
+      return normalizedClients;
     } catch (err) {
       setError(err.message || 'Failed to load client records.');
+      return [];
     } finally {
       setLoading(false);
     }
@@ -506,7 +527,7 @@ export default function ClientsPage() {
   };
 
   useEffect(() => {
-    loadData();
+    const clientsPromise = loadData();
 
     // Check for Google OAuth callback redirect parameters
     const searchParams = new URLSearchParams(window.location.search);
@@ -533,12 +554,39 @@ export default function ClientsPage() {
       });
       window.history.replaceState({}, document.title, window.location.pathname);
       let pendingClientId = null;
+      let pendingClientObj = null;
       try {
         pendingClientId = sessionStorage.getItem('pending_google_client_id');
+        const rawClient = sessionStorage.getItem('pending_google_client');
+        if (rawClient) {
+          pendingClientObj = JSON.parse(rawClient);
+        }
         sessionStorage.removeItem('pending_google_client_id');
+        sessionStorage.removeItem('pending_google_client');
       } catch { }
-      openGoogleAccountsModal(pendingClientId ? { id: Number(pendingClientId) } : null);
+
+      if (pendingClientObj?.companyName) {
+        setConnectClient(pendingClientObj);
+        setPlatformsState(getClientPlatformsData(pendingClientObj));
+      }
+
+      const initialTarget =
+        pendingClientObj || (pendingClientId ? { id: Number(pendingClientId) } : null);
+      openGoogleAccountsModal(initialTarget);
+
+      if (pendingClientId) {
+        clientsPromise.then((loadedClients) => {
+          const matched = (loadedClients || []).find(
+            (c) => String(c.id) === String(pendingClientId)
+          );
+          if (matched) {
+            setConnectClient(matched);
+            setPlatformsState(getClientPlatformsData(matched));
+          }
+        });
+      }
     } else if (googleAuth === 'error') {
+      resetGoogleConnectingState();
       if (errorCode === 'already_connected') {
         setGoogleStatus({ connected: true });
       }
@@ -562,6 +610,25 @@ export default function ClientsPage() {
       });
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+
+    const handlePageReturn = (e) => {
+      if (e?.persisted || googleRedirectingRef.current) {
+        resetGoogleConnectingState();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && googleRedirectingRef.current) {
+        resetGoogleConnectingState();
+      }
+    };
+    window.addEventListener('pageshow', handlePageReturn);
+    window.addEventListener('focus', handlePageReturn);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pageshow', handlePageReturn);
+      window.removeEventListener('focus', handlePageReturn);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   const openCreateModal = () => {
@@ -714,6 +781,9 @@ export default function ClientsPage() {
 
   // ─── Platform Connect Handlers ──────────────────────────────────
   const openGoogleAccountsModal = async (clientForAssociation = null) => {
+    setGoogleConnecting(false);
+    setConnectingPlatform('');
+    googleRedirectingRef.current = false;
     const defaultClientId =
       clientForAssociation?.id ??
       clientForAssociation?.clientId ??
@@ -794,6 +864,7 @@ export default function ClientsPage() {
     setPendingGoogleConfirm({
       clientId: Number(selectedGoogleClientId),
       clientName: targetClientObj?.companyName || `Client #${selectedGoogleClientId}`,
+      clientLogo: targetClientObj?.logo || null,
       customerId: selectedGoogleCustomerId,
       formattedCustomerId: chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
       accountName: chosenAccount?.descriptiveName || `Google Ads Account (${selectedGoogleCustomerId})`,
@@ -864,6 +935,8 @@ export default function ClientsPage() {
       await openGoogleAccountsModal(targetClient);
       return;
     }
+    const attemptId = ++googleConnectAttemptRef.current;
+    googleRedirectingRef.current = false;
     setGoogleConnecting(true);
     setConnectingPlatform('google');
     setGoogleToast(null);
@@ -871,15 +944,23 @@ export default function ClientsPage() {
       if (targetClient?.id) {
         try {
           sessionStorage.setItem('pending_google_client_id', String(targetClient.id));
+          sessionStorage.setItem('pending_google_client', JSON.stringify(targetClient));
         } catch { }
       }
       const authUrl = await connectGoogleAdsApi();
+      if (googleConnectAttemptRef.current !== attemptId) {
+        return;
+      }
       if (authUrl) {
+        googleRedirectingRef.current = true;
         window.location.href = authUrl;
       } else {
         throw new Error('No authorization URL returned from server.');
       }
     } catch (err) {
+      if (googleConnectAttemptRef.current !== attemptId) {
+        return;
+      }
       if (err.alreadyConnected || err.errorCode === 'already_connected' || err.status === 409) {
         setGoogleStatus((prev) => ({ ...prev, connected: true }));
         setGoogleConnecting(false);
@@ -966,6 +1047,7 @@ export default function ClientsPage() {
   };
 
   const openConnectModal = (client) => {
+    resetGoogleConnectingState();
     setConnectClient(client);
     setPlatformsState(getClientPlatformsData(client));
   };
@@ -1180,23 +1262,6 @@ export default function ClientsPage() {
             <p className="text-secondary mb-0">Manage active clients, contact information, and assigned managers.</p>
           </div>
           <div className="d-flex align-items-center gap-2 flex-wrap">
-            {googleStatus?.connected && (
-              <button
-                type="button"
-                className="btn btn-outline-danger d-inline-flex align-items-center gap-2 shadow-2xs rounded-3 px-3 py-2"
-                onClick={() => setShowDisconnectOAuthConfirm(true)}
-                disabled={disconnectingOAuth}
-                title="Disconnect Google account and disable current OAuth connection"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-                  <path d="M20 12h-8" />
-                  <path d="M9 16l-4 -4l4 -4" />
-                  <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-4" />
-                </svg>
-                <span>{disconnectingOAuth ? 'Disconnecting...' : 'Disconnect Google Account'}</span>
-              </button>
-            )}
             <button className="btn btn-primary d-inline-flex align-items-center gap-2 shadow-sm rounded-3 px-3 py-2" onClick={openCreateModal}>
               <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -1926,7 +1991,7 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', zIndex: 1060 }}
             tabIndex="-1"
-            onClick={() => setConnectClient(null)}
+            onClick={closeConnectModal}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -1952,7 +2017,7 @@ export default function ClientsPage() {
                       </span>
                     </div>
                   </div>
-                  <button type="button" className="btn-close" onClick={() => setConnectClient(null)} aria-label="Close"></button>
+                  <button type="button" className="btn-close" onClick={closeConnectModal} aria-label="Close"></button>
                 </div>
 
                 <div className="modal-body p-4">
@@ -2091,7 +2156,7 @@ export default function ClientsPage() {
                       </button>
                     )}
                   </div>
-                  <button type="button" className="btn btn-primary px-4 py-2 rounded-3 fw-semibold" onClick={() => setConnectClient(null)}>
+                  <button type="button" className="btn btn-primary px-4 py-2 rounded-3 fw-semibold" onClick={closeConnectModal}>
                     Done
                   </button>
                 </div>
@@ -2120,21 +2185,22 @@ export default function ClientsPage() {
                       className="d-flex align-items-center justify-content-center rounded-3 border bg-light flex-shrink-0"
                       style={{ width: 46, height: 46 }}
                     >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-                        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+                      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid">
+                        <g>
+                          <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+                          <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+                          <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+                        </g>
                       </svg>
                     </div>
                     <div>
                       <h5 className="modal-title fw-bold mb-0 text-body-emphasis">
-                        Select Google Ads Account
+                        {connectClient?.companyName ||
+                          clients.find((c) => String(c.id) === String(selectedGoogleClientId))?.companyName ||
+                          'Select Google Ads Account'}
                       </h5>
                       <span className="text-secondary" style={{ fontSize: '0.9rem' }}>
-                        {connectClient?.companyName
-                          ? `Link an account to ${connectClient.companyName}`
-                          : 'Choose an account to link'}
+                        Select Google Ads Account
                       </span>
                     </div>
                   </div>
@@ -2161,27 +2227,6 @@ export default function ClientsPage() {
                       </div>
                     )}
 
-                    {!connectClient && (
-                      <div className="mb-3">
-                        <label className="form-label fw-semibold text-secondary mb-1.5">
-                          Client
-                        </label>
-                        <select
-                          className="form-select rounded-3 py-2"
-                          value={selectedGoogleClientId}
-                          onChange={(e) => setSelectedGoogleClientId(e.target.value)}
-                          required
-                        >
-                          <option value="">Select a client...</option>
-                          {clients.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.companyName}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
                     {googleAccountsLoading ? (
                       <div className="text-center py-5">
                         <div className="spinner-border text-primary mb-3" role="status"></div>
@@ -2200,8 +2245,8 @@ export default function ClientsPage() {
                               key={acc.customerId}
                               onClick={() => setSelectedGoogleCustomerId(acc.customerId)}
                               className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
-                                  ? 'border-primary bg-primary-subtle bg-opacity-10'
-                                  : 'bg-body'
+                                ? 'border-primary bg-primary-subtle bg-opacity-10'
+                                : 'bg-body'
                                 }`}
                               style={{ cursor: 'pointer', padding: '1rem 1.25rem' }}
                             >
@@ -2295,20 +2340,63 @@ export default function ClientsPage() {
                   ></button>
                 </div>
                 <div className="modal-body p-4">
-                  <div className="border rounded-4 p-3.5 bg-light" style={{ padding: '1.15rem 1.25rem' }}>
-                    <div className="d-flex justify-content-between align-items-center mb-2.5">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Client</span>
-                      <span className="fw-bold text-body-emphasis" style={{ fontSize: '0.98rem' }}>{pendingGoogleConfirm.clientName}</span>
+                  <div className="d-flex align-items-stretch gap-2.5">
+                    {/* App Client (Left) */}
+                    <div
+                      className="d-flex flex-column align-items-center text-center"
+                      style={{ flex: '1 1 0', minWidth: 0, padding: '0.5rem 0.75rem' }}
+                    >
+                      <div className="text-secondary mb-1" style={{ fontSize: '0.78rem' }}>
+                        App Client
+                      </div>
+                      <div
+                        className="fw-bold text-body-emphasis text-truncate w-100"
+                        style={{ fontSize: '0.98rem' }}
+                        title={pendingGoogleConfirm.clientName}
+                      >
+                        {pendingGoogleConfirm.clientName}
+                      </div>
                     </div>
-                    <div className="d-flex justify-content-between align-items-center mb-2.5">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Account</span>
-                      <span className="fw-semibold text-body-emphasis" style={{ fontSize: '0.98rem' }}>{pendingGoogleConfirm.accountName}</span>
+
+                    {/* Link Symbol (Center) */}
+                    <div className="d-flex align-items-center text-secondary flex-shrink-0 px-0.5" aria-hidden="true">
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
                     </div>
-                    <div className="d-flex justify-content-between align-items-center">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Account ID</span>
-                      <span className="font-monospace fw-semibold text-secondary" style={{ fontSize: '0.95rem' }}>
+
+                    {/* Google Ads Account (Right) */}
+                    <div
+                      className="d-flex flex-column align-items-center text-center"
+                      style={{ flex: '1 1 0', minWidth: 0, padding: '0.5rem 0.75rem' }}
+                    >
+                      <div className="text-secondary mb-1" style={{ fontSize: '0.78rem' }}>
+                        Google Ads Account
+                      </div>
+                      <div
+                        className="fw-bold text-body-emphasis text-truncate w-100"
+                        style={{ fontSize: '0.98rem' }}
+                        title={pendingGoogleConfirm.accountName}
+                      >
+                        {pendingGoogleConfirm.accountName}
+                      </div>
+                      <div
+                        className="font-monospace text-secondary mt-0.5"
+                        style={{ fontSize: '0.82rem' }}
+                      >
                         {pendingGoogleConfirm.formattedCustomerId}
-                      </span>
+                      </div>
                     </div>
                   </div>
                   {pendingGoogleConfirm.existingAccountId && (
@@ -2316,6 +2404,49 @@ export default function ClientsPage() {
                       This will replace the current link (<code className="fw-bold">{pendingGoogleConfirm.existingAccountId}</code>).
                     </div>
                   )}
+                  <div
+                    className="d-flex align-items-center gap-3 mt-3 rounded-3"
+                    style={{
+                      padding: '0.85rem 1.1rem',
+                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                      border: '1px solid rgba(245, 158, 11, 0.4)',
+                    }}
+                    role="alert"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="26"
+                      height="26"
+                      viewBox="0 0 24 24"
+                      fill="#fbbf24"
+                      className="flex-shrink-0"
+                      aria-hidden="true"
+                    >
+                      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                      <path
+                        d="M12 9v4"
+                        stroke="#1e1b18"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      />
+                      <circle cx="12" cy="16.5" r="1.2" fill="#1e1b18" />
+                    </svg>
+                    <div
+                      className="flex-shrink-0 align-self-stretch"
+                      style={{
+                        width: '1px',
+                        backgroundColor: 'rgba(245, 158, 11, 0.45)',
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="fw-semibold text-body-emphasis" style={{ fontSize: '0.92rem', lineHeight: 1.35 }}>
+                        Please <span className="fw-bold" style={{ color: '#f59e0b' }}>double-check</span> the clients you are linking!
+                      </div>
+                      <div className="text-secondary mt-1" style={{ fontSize: '0.8rem', lineHeight: 1.35 }}>
+                        Linking the wrong account may result in incorrect data.
+                      </div>
+                    </div>
+                  </div>
                 </div>
                 <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
                   <button

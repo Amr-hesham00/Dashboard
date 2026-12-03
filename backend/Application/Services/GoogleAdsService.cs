@@ -11,7 +11,6 @@ using Google.Ads.GoogleAds.V26.Errors;
 using Grpc.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using System.Collections.Concurrent;
 using System.Globalization;
 
 namespace Dashboard.Application.Services;
@@ -22,13 +21,11 @@ namespace Dashboard.Application.Services;
 /// </summary>
 public class GoogleAdsService : IGoogleAdsService
 {
-    public const int InitialImportDays = 30;
+    public const int InitialImportMonths = 6;
     public const int BackfillWindowDays = 30;
     public const int BackfillIntervalDays = 7;
-    public const int MaxDateChunkDays = 30;
+    public const int MaxDateChunkDays = 7;
     private const int MaxRetryAttempts = 3;
-
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> PlatformSyncLocks = new(StringComparer.Ordinal);
 
     private const string DirectAndMccAdvertiserQuery = @"
         SELECT
@@ -182,8 +179,8 @@ public class GoogleAdsService : IGoogleAdsService
                 Connected = credentials.ErrorCode != GoogleOAuthErrorCodes.NotConnected,
                 ErrorCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.NotConnected,
                 Message = credentials.ErrorCode == GoogleOAuthErrorCodes.NotConnected
-                    ? "No active Google Ads connection found. Please connect your Google Ads account first."
-                    : "Google Ads authorization is invalid or expired. Please reconnect your Google Ads account."
+                    ? "No active Google account connection found. Please connect your Google account first."
+                    : "Google account authorization is invalid or expired. Please reconnect your Google account."
             };
         }
 
@@ -393,6 +390,15 @@ public class GoogleAdsService : IGoogleAdsService
         }
         else
         {
+            if (!string.Equals(platform.ExternalAccountId, matchedAccount.CustomerId, StringComparison.Ordinal))
+            {
+                platform.SyncRangeStartDate = null;
+                platform.SyncRangeEndDate = null;
+                platform.LastCompletedChunkEndDate = null;
+                platform.BackfillRangeStartDate = null;
+                platform.BackfillRangeEndDate = null;
+                platform.LastCompletedBackfillChunkEndDate = null;
+            }
             _unitOfWork.Platform.Update(platform);
         }
 
@@ -486,6 +492,12 @@ public class GoogleAdsService : IGoogleAdsService
             platform.AccountName = null;
             platform.ManagerAccountId = null;
             platform.OAuthConnectionId = null;
+            platform.SyncRangeStartDate = null;
+            platform.SyncRangeEndDate = null;
+            platform.LastCompletedChunkEndDate = null;
+            platform.BackfillRangeStartDate = null;
+            platform.BackfillRangeEndDate = null;
+            platform.LastCompletedBackfillChunkEndDate = null;
             _unitOfWork.Platform.Update(platform);
             await _unitOfWork.Complete();
         }
@@ -579,9 +591,9 @@ public class GoogleAdsService : IGoogleAdsService
                 "Platform does not have a valid Google Ads Customer ID.");
         }
 
-        // 2. Concurrency protection: prevent repeated and concurrent(10-min intervals) synchronization of the same platform
-        var now = _timeProvider.GetUtcNow();
-        if (platform.LastSyncStatus == "InProgress" && platform.LastSyncedAt.HasValue && (now - platform.LastSyncedAt.Value) < TimeSpan.FromMinutes(10))
+        // 2. Atomic cross-instance concurrency protection via LastSyncStatus transition
+        var lockAcquired = await _unitOfWork.Platform.TryAcquireSyncLockAsync(platform.Id, cancellationToken);
+        if (!lockAcquired)
         {
             return PlatformSyncResultDto.Fail(
                 platform.Id,
@@ -592,26 +604,11 @@ public class GoogleAdsService : IGoogleAdsService
                 skippedBecauseRunning: true);
         }
 
-        var lockKey = $"googleads:{customerId}";
-        var syncLock = PlatformSyncLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
-        if (!await syncLock.WaitAsync(0, cancellationToken))
-        {
-            return PlatformSyncResultDto.Fail(
-                platform.Id,
-                platform.ClientId,
-                platform.PlatformType,
-                GoogleOAuthErrorCodes.SyncAlreadyInProgress,
-                "Synchronization is already in progress for this Google Ads platform.",
-                skippedBecauseRunning: true);
-        }
+        // Keep tracked entity aligned with the atomic database transition
+        platform.LastSyncStatus = SyncStatus.InProgress;
 
         try
         {
-            // Mark InProgress in database to ensure cross-instance visibility
-            platform.LastSyncStatus = "InProgress";
-            _unitOfWork.Platform.Update(platform);
-            await _unitOfWork.Complete();
-
             // 3. Resolve OAuth user & valid access/refresh tokens
             var userId = platform.OAuthConnection?.UserId;
             if (string.IsNullOrWhiteSpace(userId) && platform.OAuthConnectionId.HasValue)
@@ -623,7 +620,7 @@ public class GoogleAdsService : IGoogleAdsService
             if (string.IsNullOrWhiteSpace(userId))
             {
                 return await MarkPlatformSyncFailedAsync(
-                    platform,
+                     platform,
                     GoogleOAuthErrorCodes.NotConnected,
                     "No OAuth user is associated with this Google Ads platform.");
             }
@@ -689,156 +686,268 @@ public class GoogleAdsService : IGoogleAdsService
                 return await MarkPlatformSyncFailedAsync(
                     platform,
                     errorCode,
-                    $"Failed to retrieve Google Ads account data ({errorCode}).");////////////
+                    $"Failed to retrieve Google Ads account data ({errorCode}).");
             }
 
-            // Apply account details and preserve original currency
-            if (accountDetails is not null)
-            {
-                if (!string.IsNullOrWhiteSpace(accountDetails.CurrencyCode) &&
-                    Enum.TryParse<Currency>(accountDetails.CurrencyCode, ignoreCase: true, out var accountCurrency))
-                {
-                    platform.Currency = accountCurrency;
-                }
-                if (!string.IsNullOrWhiteSpace(accountDetails.DescriptiveName))
-                {
-                    platform.AccountName = accountDetails.DescriptiveName;
-                }
-                if (!string.IsNullOrWhiteSpace(accountDetails.TimeZone))
-                {
-                    platform.TimeZone = accountDetails.TimeZone;
-                }
-            }
+            // 5. Determine independent date ranges for incremental refresh (or initial 6-month import) and 30-day backfill
+            var now = _timeProvider.GetUtcNow();
+            var effectiveTimeZone = !string.IsNullOrWhiteSpace(accountDetails?.TimeZone)
+                ? accountDetails.TimeZone
+                : platform.TimeZone;
 
-            // Retain external ID on client from Google Ads account
-            var effectiveCustomerId = accountDetails?.CustomerId ?? customerId;
-            var formattedExtId = FormatCustomerId(effectiveCustomerId);
-
-            if (platform.Client != null)
-            {
-                platform.Client.ExternalId = formattedExtId;
-            }
-            else
-            {
-                var client = await _unitOfWork.Client.GetById(platform.ClientId);
-                if (client is not null && client.ExternalId != formattedExtId)
-                {
-                    client.ExternalId = formattedExtId;
-                    _unitOfWork.Client.Update(client);
-                }
-            }
-
-            // 5. Calculate date range (normal incremental sync + weekly 30-day backfill)
-            var today = DateOnly.FromDateTime(now.UtcDateTime);
+            var accountToday = GetAccountReportingDate(now, effectiveTimeZone, _logger);
             bool isInitialImport = !platform.LastSyncedAt.HasValue;
             bool isBackfillDue = isInitialImport ||
-                                !platform.LastBackfillAt.HasValue ||
-                                (now - platform.LastBackfillAt.Value) >= TimeSpan.FromDays(7);
+                                 !platform.LastBackfillAt.HasValue ||
+                                 (now - platform.LastBackfillAt.Value) >= TimeSpan.FromDays(BackfillIntervalDays);
 
-            DateOnly startDate;
+            var effectiveCustomerId = accountDetails?.CustomerId ?? customerId;
+            var formattedExtId = FormatCustomerId(effectiveCustomerId);
+            bool hasPMaxCampaigns = campaignRecords.Any(c => c.IsPerformanceMax);
+
+            DateOnly incrementalStart;
+            DateOnly backfillStart = accountToday.AddDays(-(BackfillWindowDays - 1));
+            DateOnly effectiveBackfillEnd = accountToday;
+            DateOnly overallStartDate;
+            bool runIncremental;
+            bool runSeparateBackfill;
+
             if (isInitialImport)
             {
-                startDate = today.AddDays(-30);
-            }
-            else if (isBackfillDue)
-            {
-                var lastSyncDate = DateOnly.FromDateTime(platform.LastSyncedAt!.Value.UtcDateTime);
-                var backfillStart = today.AddDays(-30);
-                startDate = lastSyncDate < backfillStart ? lastSyncDate : backfillStart;
+                incrementalStart = GetInitialSyncStartDate(accountToday);
+                runIncremental = true;
+                runSeparateBackfill = false;
+                overallStartDate = incrementalStart;
             }
             else
             {
-                startDate = DateOnly.FromDateTime(platform.LastSyncedAt!.Value.UtcDateTime);
-                if (startDate > today) startDate = today;
-            }
+                var lastSyncDate = GetAccountReportingDate(platform.LastSyncedAt!.Value, effectiveTimeZone, _logger);
+                incrementalStart = lastSyncDate > accountToday ? accountToday : lastSyncDate;
 
-            // 6. Retrieve daily performance metrics in 30-day chunks
-            var metricRows = new List<GoogleAdsDailyMetricRecordDto>();
-            var assetGroupMetricRows = new List<GoogleAdsDailyAssetGroupMetricRecordDto>();
-            bool hasPMaxCampaigns = campaignRecords.Any(c => c.IsPerformanceMax);
+                // If an unfinished backfill is being resumed on the same reporting day after incremental already succeeded,
+                // do not unnecessarily repeat the completed incremental refresh.
+                bool skipIncrementalBecauseBackfillResumingSameDay =
+                    isBackfillDue &&
+                    platform.BackfillRangeEndDate.HasValue &&
+                    lastSyncDate >= accountToday;
 
-            try
-            {
-                var cursor = startDate;
-                while (cursor <= today)
+                runIncremental = !skipIncrementalBecauseBackfillResumingSameDay;
+
+                if (!isBackfillDue)
                 {
-                    var chunkEnd = cursor.AddDays(30);
-                    if (chunkEnd > today) chunkEnd = today;
+                    runSeparateBackfill = false;
+                    overallStartDate = incrementalStart;
+                }
+                else if (runIncremental && incrementalStart <= backfillStart)
+                {
+                    // Incremental range already covers the entire 30-day backfill window without overlap.
+                    runSeparateBackfill = false;
+                    overallStartDate = incrementalStart;
+                }
+                else
+                {
+                    runSeparateBackfill = true;
 
-                    var chunk = await ExecuteWithRetryAsync(
-                        ct => QueryDailyMetricsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, cursor, chunkEnd, ct),
-                        customerId,
-                        $"QueryDailyMetrics[{cursor:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd}]",
-                        cancellationToken);
-
-                    if (chunk is { Count: > 0 })
+                    // Avoid re-fetching dates covered by the incremental phase (in this run or an earlier run's completed incremental).
+                    if (runIncremental && incrementalStart > backfillStart)
                     {
-                        metricRows.AddRange(chunk);
+                        effectiveBackfillEnd = incrementalStart.AddDays(-1);
                     }
 
-                    if (hasPMaxCampaigns)
+                    if (platform.BackfillRangeEndDate.HasValue &&
+                        platform.BackfillRangeEndDate.Value >= backfillStart &&
+                        platform.BackfillRangeEndDate.Value < effectiveBackfillEnd)
                     {
-                        var agChunk = await ExecuteWithRetryAsync(
-                            ct => QueryDailyAssetGroupMetricsAsync(credentials.RefreshToken, credentials.AccessToken, customerId, loginCustomerId, cursor, chunkEnd, ct),
-                            customerId,
-                            $"QueryDailyAssetGroupMetrics[{cursor:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd}]",
-                            cancellationToken);
-
-                        if (agChunk is { Count: > 0 })
-                        {
-                            assetGroupMetricRows.AddRange(agChunk);
-                        }
+                        effectiveBackfillEnd = platform.BackfillRangeEndDate.Value;
                     }
 
-                    cursor = chunkEnd.AddDays(1);
+                    overallStartDate = backfillStart < incrementalStart ? backfillStart : incrementalStart;
                 }
             }
-            catch (Exception ex) when (ex is GoogleAdsException or RpcException or InvalidOperationException or HttpRequestException)
-            {
-                var errorCode = ClassifyGoogleAdsException(ex);
-                return await MarkPlatformSyncFailedAsync(
-                    platform,
-                    errorCode,
-                    $"Failed to retrieve Google Ads daily metrics ({errorCode}).");
-            }
 
-            // 7. Persist Campaign -> AdSet -> Ad and Performance Max Campaign -> AssetGroup hierarchies and daily performance metrics
-            var (campaignsSyncedCount, adSetsSyncedCount, adsSyncedCount, assetGroupsSyncedCount, metricsUpsertedCount) =
-                await PersistGoogleAdsDataAsync(
+            var syncCounters = new SyncExecutionState();
+
+            // 6. Execute Operation 1: Initial 6-month import or Incremental refresh (independently tracked via LastSyncedAt)
+            if (runIncremental)
+            {
+                var (pendingIncrementalRanges, validIncCompletedStart, validIncCompletedEnd) =
+                    ResolvePendingRanges(
+                        incrementalStart,
+                        accountToday,
+                        platform.SyncRangeStartDate,
+                        platform.LastCompletedChunkEndDate);
+
+                if (validIncCompletedStart is null &&
+                    (platform.SyncRangeStartDate.HasValue ||
+                     platform.SyncRangeEndDate.HasValue ||
+                     platform.LastCompletedChunkEndDate.HasValue))
+                {
+                    await _unitOfWork.Platform.ResetSyncChunkProgressAsync(
+                        platform.Id,
+                        incrementalStart,
+                        accountToday,
+                        cancellationToken);
+                    platform.SyncRangeStartDate = incrementalStart;
+                    platform.SyncRangeEndDate = accountToday;
+                    platform.LastCompletedChunkEndDate = null;
+                }
+
+                var incrementalFailure = await ExecuteChunksForRangesAsync(
                     platform,
+                    credentials,
+                    customerId,
+                    loginCustomerId,
+                    formattedExtId,
+                    accountDetails,
                     campaignRecords,
                     adGroupRecords,
                     adRecords,
                     assetGroupRecords,
-                    metricRows,
-                    assetGroupMetricRows,
-                    startDate,
-                    today,
-                    now);
+                    hasPMaxCampaigns,
+                    now,
+                    pendingIncrementalRanges,
+                    validIncCompletedStart,
+                    validIncCompletedEnd,
+                    progressTargetEnd: accountToday,
+                    isBackfillOperation: false,
+                    syncCounters,
+                    cancellationToken);
 
-            // 8. Commit synchronization timestamps and successful state
-            platform.LastSyncedAt = now;
-            if (isBackfillDue)
-            {
-                platform.LastBackfillAt = now;
+                if (incrementalFailure is not null)
+                {
+                    return incrementalFailure;
+                }
+
+                // If backfill still needs to run separately, independently commit LastSyncedAt NOW so a later backfill failure
+                // does not invalidate or repeat the completed incremental refresh.
+                if (runSeparateBackfill)
+                {
+                    var (_, validBfStart, validBfEnd) = ResolvePendingRanges(
+                        backfillStart,
+                        effectiveBackfillEnd,
+                        platform.BackfillRangeStartDate,
+                        platform.LastCompletedBackfillChunkEndDate);
+
+                    await _unitOfWork.Platform.CompleteIncrementalSyncAsync(
+                        platform.Id,
+                        now,
+                        validBfStart,
+                        effectiveBackfillEnd,
+                        validBfEnd,
+                        CancellationToken.None);
+
+                    platform.LastSyncedAt = now;
+                    platform.SyncRangeStartDate = null;
+                    platform.SyncRangeEndDate = null;
+                    platform.LastCompletedChunkEndDate = null;
+                    platform.BackfillRangeStartDate = validBfStart;
+                    platform.BackfillRangeEndDate = effectiveBackfillEnd;
+                    platform.LastCompletedBackfillChunkEndDate = validBfEnd;
+                }
             }
 
-            platform.LastSyncStatus = "Succeeded";
-            platform.LastSyncError = null;
-            _unitOfWork.Platform.Update(platform);
-            await _unitOfWork.Complete();
+            // 7. Execute Operation 2: Remaining 30-day Backfill (independently tracked via LastBackfillAt)
+            if (runSeparateBackfill && backfillStart <= effectiveBackfillEnd)
+            {
+                var (pendingBackfillRanges, validBfCompletedStart, validBfCompletedEnd) =
+                    ResolvePendingRanges(
+                        backfillStart,
+                        effectiveBackfillEnd,
+                        platform.BackfillRangeStartDate,
+                        platform.LastCompletedBackfillChunkEndDate);
+
+                if (validBfCompletedStart is null &&
+                    (platform.BackfillRangeStartDate.HasValue ||
+                     platform.LastCompletedBackfillChunkEndDate.HasValue))
+                {
+                    await _unitOfWork.Platform.ResetBackfillChunkProgressAsync(
+                        platform.Id,
+                        backfillStart,
+                        effectiveBackfillEnd,
+                        cancellationToken);
+                    platform.BackfillRangeStartDate = backfillStart;
+                    platform.BackfillRangeEndDate = effectiveBackfillEnd;
+                    platform.LastCompletedBackfillChunkEndDate = null;
+                }
+
+                var backfillFailure = await ExecuteChunksForRangesAsync(
+                    platform,
+                    credentials,
+                    customerId,
+                    loginCustomerId,
+                    formattedExtId,
+                    accountDetails,
+                    campaignRecords,
+                    adGroupRecords,
+                    adRecords,
+                    assetGroupRecords,
+                    hasPMaxCampaigns,
+                    now,
+                    pendingBackfillRanges,
+                    validBfCompletedStart,
+                    validBfCompletedEnd,
+                    progressTargetEnd: effectiveBackfillEnd,
+                    isBackfillOperation: true,
+                    syncCounters,
+                    cancellationToken);
+
+                if (backfillFailure is not null)
+                {
+                    return backfillFailure;
+                }
+            }
+
+            // 8. Finalize remaining synchronization metadata ONLY after all required operations have succeeded
+            cancellationToken.ThrowIfCancellationRequested();
+
+            bool finalizeLastSyncedAt = runIncremental && !runSeparateBackfill;
+            bool finalizeLastBackfillAt = isBackfillDue;
+
+            if (!syncCounters.HierarchyPersistedInThisRun)
+            {
+                await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    await ApplyAccountMetadataAsync(platform, accountDetails, formattedExtId);
+
+                    (syncCounters.CampaignsSynced, syncCounters.AdSetsSynced, syncCounters.AdsSynced, syncCounters.AssetGroupsSynced, _) =
+                        await PersistGoogleAdsDataAsync(
+                            platform,
+                            campaignRecords,
+                            adGroupRecords,
+                            adRecords,
+                            assetGroupRecords,
+                            Array.Empty<GoogleAdsDailyMetricRecordDto>(),
+                            Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>(),
+                            overallStartDate,
+                            accountToday,
+                            now);
+
+                    FinalizePlatformSyncMetadata(platform, now, finalizeLastSyncedAt, finalizeLastBackfillAt);
+                    _unitOfWork.Platform.Update(platform);
+                    await _unitOfWork.Complete();
+                }, cancellationToken);
+            }
+            else
+            {
+                FinalizePlatformSyncMetadata(platform, now, finalizeLastSyncedAt, finalizeLastBackfillAt);
+                _unitOfWork.Platform.Update(platform);
+                await _unitOfWork.Complete();
+            }
 
             _logger.LogInformation(
-                "Successfully synchronized Google Ads Platform {PlatformId} for Client {ClientId}: Campaigns={Campaigns}, AdSets={AdSets}, Ads={Ads}, AssetGroups={AssetGroups}, Metrics={Metrics}, Dates={Start}..{End}, Initial={Initial}, Backfill={Backfill}.",
+                "Successfully synchronized Google Ads Platform {PlatformId} for Client {ClientId}: Campaigns={Campaigns}, AdSets={AdSets}, Ads={Ads}, AssetGroups={AssetGroups}, Metrics={Metrics}, Dates={Start}..{End}, TimeZone={TimeZone}, Initial={Initial}, Backfill={Backfill}.",
                 platform.Id,
                 platform.ClientId,
-                campaignsSyncedCount,
-                adSetsSyncedCount,
-                adsSyncedCount,
-                assetGroupsSyncedCount,
-                metricsUpsertedCount,
-                startDate,
-                today,
+                syncCounters.CampaignsSynced,
+                syncCounters.AdSetsSynced,
+                syncCounters.AdsSynced,
+                syncCounters.AssetGroupsSynced,
+                syncCounters.MetricsUpserted,
+                overallStartDate,
+                accountToday,
+                effectiveTimeZone ?? "UTC",
                 isInitialImport,
                 isBackfillDue);
 
@@ -855,22 +964,409 @@ public class GoogleAdsService : IGoogleAdsService
                 IsInitialImport = isInitialImport,
                 IsReconnectionSync = !isInitialImport,
                 BackfillExecuted = isBackfillDue,
-                CampaignsSynced = campaignsSyncedCount,
-                AdSetsSynced = adSetsSyncedCount,
-                AdsSynced = adsSyncedCount,
-                AssetGroupsSynced = assetGroupsSyncedCount,
-                DailyMetricsUpserted = metricsUpsertedCount,
-                SyncedFromDate = startDate,
-                SyncedToDate = today,
+                CampaignsSynced = syncCounters.CampaignsSynced,
+                AdSetsSynced = syncCounters.AdSetsSynced,
+                AdsSynced = syncCounters.AdsSynced,
+                AssetGroupsSynced = syncCounters.AssetGroupsSynced,
+                DailyMetricsUpserted = syncCounters.MetricsUpserted,
+                SyncedFromDate = overallStartDate,
+                SyncedToDate = accountToday,
                 LastSyncedAt = platform.LastSyncedAt,
                 LastBackfillAt = platform.LastBackfillAt,
                 Message = "Google Ads data synchronized successfully."
             };
         }
-        finally
+        catch (OperationCanceledException)
         {
-            syncLock.Release();
+            _logger.LogWarning(
+                "Google Ads synchronization was cancelled for Platform {PlatformId} (Client {ClientId}).",
+                platform.Id,
+                platform.ClientId);
+
+            await MarkPlatformSyncFailedAsync(
+                platform,
+                GoogleOAuthErrorCodes.SyncFailed,
+                "Synchronization was cancelled.");
+
+            throw;
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Unexpected error during Google Ads synchronization for Platform {PlatformId} (Client {ClientId}).",
+                platform.Id,
+                platform.ClientId);
+
+            return await MarkPlatformSyncFailedAsync(
+                platform,
+                GoogleOAuthErrorCodes.SyncFailed,
+                $"Unexpected error during Google Ads synchronization: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Converts <paramref name="timestamp"/>'s date to the reporting date of Google Ads account (<paramref name="timeZoneId"/>). If couldn't, use UTC as fallback.
+    /// </summary>
+    public static DateOnly GetAccountReportingDate(
+        DateTimeOffset timestamp,
+        string? timeZoneId,
+        ILogger? logger = null)
+    {
+        var timeZone = TimeZoneInfo.Utc;
+        if (!string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            if (TimeZoneInfo.TryFindSystemTimeZoneById(timeZoneId, out var resolved))
+            {
+                timeZone = resolved;
+            }
+            else
+            {
+                logger?.LogWarning(
+                    "Unrecognized Google Ads account timezone '{TimeZoneId}'; falling back to UTC for reporting date calculation.",
+                    timeZoneId);
+            }
+        }
+
+        var accountLocalTime = TimeZoneInfo.ConvertTime(timestamp, timeZone);
+        return DateOnly.FromDateTime(accountLocalTime.DateTime);
+    }
+
+    /// <summary>
+    /// Calculates the inclusive start date for an initial 6-month historical synchronization
+    /// relative to the account's current reporting date.
+    /// </summary>
+    public static DateOnly GetInitialSyncStartDate(DateOnly accountToday)
+    {
+        return accountToday.AddMonths(-InitialImportMonths).AddDays(1);
+    }
+
+    /// <summary>
+    /// splits the date range from <paramref name="startDate"/> to <paramref name="endDate"/> into consecutive chunks (each chunk is up to <paramref name="chunkDays"/> days). <br/>
+    /// <paramref name="startDate"/> and <paramref name="endDate"/> are included within the range.
+    /// </summary>
+    public static IReadOnlyList<(DateOnly StartDate, DateOnly EndDate)> BuildDateChunks(
+        DateOnly startDate,
+        DateOnly endDate,
+        int chunkDays = MaxDateChunkDays)
+    {
+
+        if (startDate > endDate)
+            return Array.Empty<(DateOnly StartDate, DateOnly EndDate)>();
+
+        var chunks = new List<(DateOnly StartDate, DateOnly EndDate)>();
+        var cursor = startDate;
+        while (cursor <= endDate)
+        {
+            var chunkEnd = cursor.AddDays(chunkDays - 1);
+            if (chunkEnd > endDate)
+            {
+                chunkEnd = endDate;
+            }
+
+            chunks.Add((cursor, chunkEnd));
+            cursor = chunkEnd.AddDays(1);
+        }
+
+        return chunks;
+    }
+
+    private async Task ApplyAccountMetadataAsync(
+        Platform platform,
+        GoogleAdsAccountDetailsDto? accountDetails,
+        string formattedExtId)
+    {
+        if (accountDetails is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(accountDetails.CurrencyCode) &&
+                Enum.TryParse<Currency>(accountDetails.CurrencyCode, ignoreCase: true, out var accountCurrency))
+            {
+                platform.Currency = accountCurrency;
+            }
+            if (!string.IsNullOrWhiteSpace(accountDetails.DescriptiveName))
+            {
+                platform.AccountName = accountDetails.DescriptiveName;
+            }
+            if (!string.IsNullOrWhiteSpace(accountDetails.TimeZone))
+            {
+                platform.TimeZone = accountDetails.TimeZone;
+            }
+        }
+
+        if (platform.Client != null)
+        {
+            platform.Client.ExternalId = formattedExtId;
+        }
+        else
+        {
+            var client = await _unitOfWork.Client.GetById(platform.ClientId);
+            if (client is not null && client.ExternalId != formattedExtId)
+            {
+                client.ExternalId = formattedExtId;
+                _unitOfWork.Client.Update(client);
+            }
+        }
+
+        _unitOfWork.Platform.Update(platform);
+        await _unitOfWork.Complete();
+    }
+
+    private static void FinalizePlatformSyncMetadata(
+        Platform platform,
+        DateTimeOffset now,
+        bool updateLastSyncedAt,
+        bool updateLastBackfillAt)
+    {
+        if (updateLastSyncedAt)
+        {
+            platform.LastSyncedAt = now;
+            platform.SyncRangeStartDate = null;
+            platform.SyncRangeEndDate = null;
+            platform.LastCompletedChunkEndDate = null;
+        }
+
+        if (updateLastBackfillAt)
+        {
+            platform.LastBackfillAt = now;
+            platform.BackfillRangeStartDate = null;
+            platform.BackfillRangeEndDate = null;
+            platform.LastCompletedBackfillChunkEndDate = null;
+        }
+
+        platform.LastSyncStatus = SyncStatus.Succeeded;
+        platform.LastSyncError = null;
+    }
+
+    private sealed class SyncExecutionState
+    {
+        public int CampaignsSynced { get; set; }
+        public int AdSetsSynced { get; set; }
+        public int AdsSynced { get; set; }
+        public int AssetGroupsSynced { get; set; }
+        public int MetricsUpserted { get; set; }
+        public bool HierarchyPersistedInThisRun { get; set; }
+    }
+
+    /// <summary>
+    /// Computes the remaining inclusive date ranges required to cover [<paramref name="targetStart"/> .. <paramref name="targetEnd"/>]
+    /// after subtracting any still-valid completed interval [<paramref name="savedCompletedStart"/> .. <paramref name="savedCompletedEnd"/>].
+    /// </summary>
+    public static (
+        IReadOnlyList<(DateOnly StartDate, DateOnly EndDate)> PendingRanges,
+        DateOnly? ValidCompletedStart,
+        DateOnly? ValidCompletedEnd)
+        ResolvePendingRanges(
+            DateOnly targetStart,
+            DateOnly targetEnd,
+            DateOnly? savedCompletedStart,
+            DateOnly? savedCompletedEnd)
+    {
+        if (targetStart > targetEnd)
+        {
+            return (Array.Empty<(DateOnly StartDate, DateOnly EndDate)>(), null, null);
+        }
+
+        if (!savedCompletedStart.HasValue ||
+            !savedCompletedEnd.HasValue ||
+            savedCompletedStart.Value > savedCompletedEnd.Value ||
+            savedCompletedEnd.Value < targetStart ||
+            savedCompletedStart.Value > targetEnd)
+        {
+            return (new[] { (targetStart, targetEnd) }, null, null);
+        }
+
+        var completedStart = savedCompletedStart.Value;
+        var completedEnd = savedCompletedEnd.Value;
+        var remaining = new List<(DateOnly StartDate, DateOnly EndDate)>();
+
+        if (completedStart > targetStart)
+        {
+            remaining.Add((targetStart, completedStart.AddDays(-1)));
+        }
+
+        if (completedEnd < targetEnd)
+        {
+            remaining.Add((completedEnd.AddDays(1), targetEnd));
+        }
+
+        return (remaining, completedStart, completedEnd);
+    }
+
+    private async Task<PlatformSyncResultDto?> ExecuteChunksForRangesAsync(
+        Platform platform,
+        GoogleOAuthValidCredentialsResult credentials,
+        string customerId,
+        string? loginCustomerId,
+        string formattedExtId,
+        GoogleAdsAccountDetailsDto? accountDetails,
+        IReadOnlyList<GoogleAdsCampaignRecordDto> campaignRecords,
+        IReadOnlyList<GoogleAdsAdGroupRecordDto> adGroupRecords,
+        IReadOnlyList<GoogleAdsAdRecordDto> adRecords,
+        IReadOnlyList<GoogleAdsAssetGroupRecordDto> assetGroupRecords,
+        bool hasPMaxCampaigns,
+        DateTimeOffset now,
+        IReadOnlyList<(DateOnly StartDate, DateOnly EndDate)> pendingRanges,
+        DateOnly? existingCompletedStart,
+        DateOnly? existingCompletedEnd,
+        DateOnly progressTargetEnd,
+        bool isBackfillOperation,
+        SyncExecutionState state,
+        CancellationToken cancellationToken)
+    {
+        DateOnly? trackedCompletedStart = existingCompletedStart;
+        DateOnly? trackedCompletedEnd = existingCompletedEnd;
+
+        foreach (var (segmentStart, segmentEnd) in pendingRanges)
+        {
+            var chunks = BuildDateChunks(segmentStart, segmentEnd, MaxDateChunkDays);
+
+            foreach (var (chunkStart, chunkEnd) in chunks)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                IReadOnlyList<GoogleAdsDailyMetricRecordDto> chunkMetrics;
+                IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto> chunkAssetGroupMetrics =
+                    Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>();
+
+                try
+                {
+                    var fetchedMetrics = await ExecuteWithRetryAsync(
+                        ct => QueryDailyMetricsAsync(
+                            credentials.RefreshToken!,
+                            credentials.AccessToken,
+                            customerId,
+                            loginCustomerId,
+                            chunkStart,
+                            chunkEnd,
+                            ct),
+                        customerId,
+                        $"QueryDailyMetrics[{chunkStart:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd}]",
+                        cancellationToken);
+
+                    chunkMetrics = fetchedMetrics is { Count: > 0 }
+                        ? fetchedMetrics.Where(m => m.Date >= chunkStart && m.Date <= chunkEnd).ToList()
+                        : Array.Empty<GoogleAdsDailyMetricRecordDto>();
+
+                    if (hasPMaxCampaigns)
+                    {
+                        var fetchedAgMetrics = await ExecuteWithRetryAsync(
+                            ct => QueryDailyAssetGroupMetricsAsync(
+                                credentials.RefreshToken!,
+                                credentials.AccessToken,
+                                customerId,
+                                loginCustomerId,
+                                chunkStart,
+                                chunkEnd,
+                                ct),
+                            customerId,
+                            $"QueryDailyAssetGroupMetrics[{chunkStart:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd}]",
+                            cancellationToken);
+
+                        chunkAssetGroupMetrics = fetchedAgMetrics is { Count: > 0 }
+                            ? fetchedAgMetrics.Where(m => m.Date >= chunkStart && m.Date <= chunkEnd).ToList()
+                            : Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>();
+                    }
+                }
+                catch (Exception ex) when (ex is GoogleAdsException or RpcException or InvalidOperationException or HttpRequestException)
+                {
+                    var errorCode = ClassifyGoogleAdsException(ex);
+                    return await MarkPlatformSyncFailedAsync(
+                        platform,
+                        errorCode,
+                        $"Failed to retrieve Google Ads daily metrics ({errorCode}).");
+                }
+
+                int chunkCampaigns = 0;
+                int chunkAdSets = 0;
+                int chunkAds = 0;
+                int chunkAssetGroups = 0;
+                int chunkMetricsUpserted = 0;
+                bool shouldPersistHierarchy = !state.HierarchyPersistedInThisRun;
+
+                await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    if (shouldPersistHierarchy)
+                    {
+                        await ApplyAccountMetadataAsync(platform, accountDetails, formattedExtId);
+                    }
+
+                    (chunkCampaigns, chunkAdSets, chunkAds, chunkAssetGroups, chunkMetricsUpserted) =
+                        await PersistGoogleAdsDataAsync(
+                            platform,
+                            shouldPersistHierarchy ? campaignRecords : Array.Empty<GoogleAdsCampaignRecordDto>(),
+                            shouldPersistHierarchy ? adGroupRecords : Array.Empty<GoogleAdsAdGroupRecordDto>(),
+                            shouldPersistHierarchy ? adRecords : Array.Empty<GoogleAdsAdRecordDto>(),
+                            shouldPersistHierarchy ? assetGroupRecords : Array.Empty<GoogleAdsAssetGroupRecordDto>(),
+                            chunkMetrics,
+                            chunkAssetGroupMetrics,
+                            chunkStart,
+                            chunkEnd,
+                            now);
+                }, cancellationToken);
+
+                // Advance contiguous completed interval ONLY after this chunk's transaction committed successfully
+                if (trackedCompletedStart.HasValue &&
+                    trackedCompletedEnd.HasValue &&
+                    trackedCompletedEnd.Value.AddDays(1) == chunkStart)
+                {
+                    trackedCompletedEnd = chunkEnd;
+                }
+                else
+                {
+                    trackedCompletedStart = chunkStart;
+                    trackedCompletedEnd = chunkEnd;
+                }
+
+                if (existingCompletedStart.HasValue &&
+                    existingCompletedEnd.HasValue &&
+                    trackedCompletedEnd.Value.AddDays(1) == existingCompletedStart.Value)
+                {
+                    trackedCompletedEnd = existingCompletedEnd.Value;
+                }
+
+                if (isBackfillOperation)
+                {
+                    await _unitOfWork.Platform.RecordCompletedBackfillChunkAsync(
+                        platform.Id,
+                        trackedCompletedStart.Value,
+                        progressTargetEnd,
+                        trackedCompletedEnd.Value,
+                        CancellationToken.None);
+
+                    platform.BackfillRangeStartDate = trackedCompletedStart.Value;
+                    platform.BackfillRangeEndDate = progressTargetEnd;
+                    platform.LastCompletedBackfillChunkEndDate = trackedCompletedEnd.Value;
+                }
+                else
+                {
+                    await _unitOfWork.Platform.RecordCompletedSyncChunkAsync(
+                        platform.Id,
+                        trackedCompletedStart.Value,
+                        progressTargetEnd,
+                        trackedCompletedEnd.Value,
+                        CancellationToken.None);
+
+                    platform.SyncRangeStartDate = trackedCompletedStart.Value;
+                    platform.SyncRangeEndDate = progressTargetEnd;
+                    platform.LastCompletedChunkEndDate = trackedCompletedEnd.Value;
+                }
+
+                if (shouldPersistHierarchy)
+                {
+                    state.CampaignsSynced = chunkCampaigns;
+                    state.AdSetsSynced = chunkAdSets;
+                    state.AdsSynced = chunkAds;
+                    state.AssetGroupsSynced = chunkAssetGroups;
+                    state.HierarchyPersistedInThisRun = true;
+                }
+
+                state.MetricsUpserted += chunkMetricsUpserted;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -899,9 +1395,14 @@ public class GoogleAdsService : IGoogleAdsService
             .GroupBy(c => c.ExternalId!, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
+        bool campaignsChanged = false;
         foreach (var c in existingCampaigns)
         {
-            c.Currency = platform.Currency;
+            if (c.Currency != platform.Currency)
+            {
+                c.Currency = platform.Currency;
+                campaignsChanged = true;
+            }
         }
         int campaignsSynced = 0;
         foreach (var rec in incomingCampaigns.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId)))
@@ -940,113 +1441,131 @@ public class GoogleAdsService : IGoogleAdsService
                 await _unitOfWork.Campaign.Create(camp);
                 campaignsByExtId[extId] = camp;
             }
+            campaignsChanged = true;
             campaignsSynced++;
         }
-        await _unitOfWork.Complete();
+        if (campaignsChanged)
+        {
+            await _unitOfWork.Complete();
+        }
 
 
         // B. Upsert AdSets (Ad Groups) - Search hierarchy only
-        var existingAdSets = await _unitOfWork.AdSet.GetTrackedByPlatformIdAsync(platform.Id)
-                             ?? new List<AdSet>();
-        var adSetsByExtId = existingAdSets
-            .Where(a => !string.IsNullOrEmpty(a.ExternalId))
-            .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
+        var adSetsByExtId = new Dictionary<string, AdSet>(StringComparer.Ordinal);
         int adSetsSynced = 0;
-        foreach (var rec in incomingAdGroups.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.CampaignExternalId)))
+        if (incomingAdGroups.Count > 0 || incomingAds.Count > 0)
         {
-            var extId = rec.ExternalId.Trim();
-            var campExtId = rec.CampaignExternalId.Trim();
-            if (!campaignsByExtId.TryGetValue(campExtId, out var parentCamp))
-                continue;
+            var existingAdSets = await _unitOfWork.AdSet.GetTrackedByPlatformIdAsync(platform.Id)
+                                 ?? new List<AdSet>();
+            adSetsByExtId = existingAdSets
+                .Where(a => !string.IsNullOrEmpty(a.ExternalId))
+                .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            // MUTUAL EXCLUSIVITY RULE: Never create AdSets under a Performance Max campaign
-            if (string.Equals(parentCamp.ChannelType, "PERFORMANCE_MAX", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(parentCamp.ChannelType, "PerformanceMax", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var name = Truncate(string.IsNullOrWhiteSpace(rec.Name) ? $"Ad Group #{extId}" : rec.Name.Trim(), 200);
-            var audience = Truncate(string.IsNullOrWhiteSpace(rec.AudienceType) ? "Search" : rec.AudienceType.Trim(), 100);
-
-            if (adSetsByExtId.TryGetValue(extId, out var adSet))
+            foreach (var rec in incomingAdGroups.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.CampaignExternalId)))
             {
-                adSet.CampaignId = parentCamp.Id;
-                adSet.Name = name;
-                adSet.Status = rec.Status;
-                adSet.AudienceType = audience;
-            }
-            else
-            {
-                adSet = new AdSet
+                var extId = rec.ExternalId.Trim();
+                var campExtId = rec.CampaignExternalId.Trim();
+                if (!campaignsByExtId.TryGetValue(campExtId, out var parentCamp))
+                    continue;
+
+                // MUTUAL EXCLUSIVITY RULE: Never create AdSets under a Performance Max campaign
+                if (string.Equals(parentCamp.ChannelType, "PERFORMANCE_MAX", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(parentCamp.ChannelType, "PerformanceMax", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var name = Truncate(string.IsNullOrWhiteSpace(rec.Name) ? $"Ad Group #{extId}" : rec.Name.Trim(), 200);
+                var audience = Truncate(string.IsNullOrWhiteSpace(rec.AudienceType) ? "Search" : rec.AudienceType.Trim(), 100);
+
+                if (adSetsByExtId.TryGetValue(extId, out var adSet))
                 {
-                    CampaignId = parentCamp.Id,
-                    ExternalId = extId,
-                    Name = name,
-                    AudienceType = audience,
-                    AgeRange = "All",
-                    Gender = AdSetGender.All,
-                    Status = rec.Status,
-                    StartDate = parentCamp.StartDate != default ? parentCamp.StartDate : now,
-                    EndDate = parentCamp.EndDate
-                };
-                await _unitOfWork.AdSet.Create(adSet);
-                adSetsByExtId[extId] = adSet;
+                    adSet.CampaignId = parentCamp.Id;
+                    adSet.Name = name;
+                    adSet.Status = rec.Status;
+                    adSet.AudienceType = audience;
+                }
+                else
+                {
+                    adSet = new AdSet
+                    {
+                        CampaignId = parentCamp.Id,
+                        ExternalId = extId,
+                        Name = name,
+                        AudienceType = audience,
+                        AgeRange = "All",
+                        Gender = AdSetGender.All,
+                        Status = rec.Status,
+                        StartDate = parentCamp.StartDate != default ? parentCamp.StartDate : now,
+                        EndDate = parentCamp.EndDate
+                    };
+                    await _unitOfWork.AdSet.Create(adSet);
+                    adSetsByExtId[extId] = adSet;
+                }
+                adSetsSynced++;
             }
-            adSetsSynced++;
+            if (adSetsSynced > 0)
+            {
+                await _unitOfWork.Complete();
+            }
         }
-        await _unitOfWork.Complete();
 
         // C. Upsert Ads - Search hierarchy only
-        var existingAds = await _unitOfWork.Ad.GetTrackedByPlatformIdAsync(platform.Id)
-                          ?? new List<Ad>();
-        var adsByExtId = existingAds
-            .Where(a => !string.IsNullOrEmpty(a.ExternalId))
-            .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
+        var adsByExtId = new Dictionary<string, Ad>(StringComparer.Ordinal);
         int adsSynced = 0;
-        foreach (var rec in incomingAds.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.AdGroupExternalId)))
+        if (incomingAds.Count > 0 || incomingMetrics.Count > 0)
         {
-            var extId = rec.ExternalId.Trim();
-            var agExtId = rec.AdGroupExternalId.Trim();
-            if (!adSetsByExtId.TryGetValue(agExtId, out var parentAdSet))
-                continue;
+            var existingAds = await _unitOfWork.Ad.GetTrackedByPlatformIdAsync(platform.Id)
+                              ?? new List<Ad>();
+            adsByExtId = existingAds
+                .Where(a => !string.IsNullOrEmpty(a.ExternalId))
+                .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            var headline = Truncate(!string.IsNullOrWhiteSpace(rec.Headline) ? rec.Headline.Trim() : $"Ad #{extId}", 200);
-            var name = Truncate(!string.IsNullOrWhiteSpace(rec.Name) ? rec.Name.Trim() : headline, 200);
+            foreach (var rec in incomingAds.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.AdGroupExternalId)))
+            {
+                var extId = rec.ExternalId.Trim();
+                var agExtId = rec.AdGroupExternalId.Trim();
+                if (!adSetsByExtId.TryGetValue(agExtId, out var parentAdSet))
+                    continue;
 
-            if (adsByExtId.TryGetValue(extId, out var ad))
-            {
-                ad.Name = name;
-                ad.Headline = headline;
-                ad.Description = string.IsNullOrWhiteSpace(rec.Description) ? null : Truncate(rec.Description.Trim(), 1000);
-                ad.CTA = string.IsNullOrWhiteSpace(rec.CTA) ? null : Truncate(rec.CTA.Trim(), 100);
-                ad.MediaURL = string.IsNullOrWhiteSpace(rec.MediaUrl) ? null : Truncate(rec.MediaUrl.Trim(), 500);
-                ad.MediaType = rec.MediaType ?? MediaType.Image;
-                ad.Status = rec.Status;
-            }
-            else
-            {
-                ad = new Ad
+                var headline = Truncate(!string.IsNullOrWhiteSpace(rec.Headline) ? rec.Headline.Trim() : $"Ad #{extId}", 200);
+                var name = Truncate(!string.IsNullOrWhiteSpace(rec.Name) ? rec.Name.Trim() : headline, 200);
+
+                if (adsByExtId.TryGetValue(extId, out var ad))
                 {
-                    AdSetId = parentAdSet.Id,
-                    ExternalId = extId,
-                    Name = name,
-                    Headline = headline,
-                    Description = string.IsNullOrWhiteSpace(rec.Description) ? null : Truncate(rec.Description.Trim(), 1000),
-                    CTA = string.IsNullOrWhiteSpace(rec.CTA) ? null : Truncate(rec.CTA.Trim(), 100),
-                    MediaURL = string.IsNullOrWhiteSpace(rec.MediaUrl) ? null : Truncate(rec.MediaUrl.Trim(), 500),
-                    MediaType = rec.MediaType ?? MediaType.Image,
-                    Status = rec.Status,
-                    CreatedAt = now
-                };
-                await _unitOfWork.Ad.Create(ad);
-                adsByExtId[extId] = ad;
+                    ad.Name = name;
+                    ad.Headline = headline;
+                    ad.Description = string.IsNullOrWhiteSpace(rec.Description) ? null : Truncate(rec.Description.Trim(), 1000);
+                    ad.CTA = string.IsNullOrWhiteSpace(rec.CTA) ? null : Truncate(rec.CTA.Trim(), 100);
+                    ad.MediaURL = string.IsNullOrWhiteSpace(rec.MediaUrl) ? null : Truncate(rec.MediaUrl.Trim(), 500);
+                    ad.MediaType = rec.MediaType ?? MediaType.Image;
+                    ad.Status = rec.Status;
+                }
+                else
+                {
+                    ad = new Ad
+                    {
+                        AdSetId = parentAdSet.Id,
+                        ExternalId = extId,
+                        Name = name,
+                        Headline = headline,
+                        Description = string.IsNullOrWhiteSpace(rec.Description) ? null : Truncate(rec.Description.Trim(), 1000),
+                        CTA = string.IsNullOrWhiteSpace(rec.CTA) ? null : Truncate(rec.CTA.Trim(), 100),
+                        MediaURL = string.IsNullOrWhiteSpace(rec.MediaUrl) ? null : Truncate(rec.MediaUrl.Trim(), 500),
+                        MediaType = rec.MediaType ?? MediaType.Image,
+                        Status = rec.Status,
+                        CreatedAt = now
+                    };
+                    await _unitOfWork.Ad.Create(ad);
+                    adsByExtId[extId] = ad;
+                }
+                adsSynced++;
             }
-            adsSynced++;
+            if (adsSynced > 0)
+            {
+                await _unitOfWork.Complete();
+            }
         }
-        await _unitOfWork.Complete();
 
         // D. Upsert Daily Performance Metrics for Ads in Original Account Currency without duplicates
         int metricsUpserted = 0;
@@ -1108,51 +1627,58 @@ public class GoogleAdsService : IGoogleAdsService
         }
 
         // E. Upsert AssetGroups - Performance Max hierarchy only
-        var existingAssetGroups = await _unitOfWork.AssetGroup.GetTrackedByPlatformIdAsync(platform.Id)
-                                  ?? new List<AssetGroup>();
-        var assetGroupsByExtId = existingAssetGroups
-            .Where(a => !string.IsNullOrEmpty(a.ExternalId))
-            .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
+        var assetGroupsByExtId = new Dictionary<string, AssetGroup>(StringComparer.Ordinal);
         int assetGroupsSynced = 0;
-        foreach (var rec in incomingAssetGroups.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.CampaignExternalId)))
+        if (incomingAssetGroups.Count > 0 || incomingAssetGroupMetrics.Count > 0)
         {
-            var extId = rec.ExternalId.Trim();
-            var campExtId = rec.CampaignExternalId.Trim();
-            if (!campaignsByExtId.TryGetValue(campExtId, out var parentCamp))
-                continue;
+            var existingAssetGroups = await _unitOfWork.AssetGroup.GetTrackedByPlatformIdAsync(platform.Id)
+                                      ?? new List<AssetGroup>();
+            assetGroupsByExtId = existingAssetGroups
+                .Where(a => !string.IsNullOrEmpty(a.ExternalId))
+                .GroupBy(a => a.ExternalId!, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            // MUTUAL EXCLUSIVITY RULE: Never create AssetGroups under non-Performance Max campaigns
-            if (!string.Equals(parentCamp.ChannelType, "PERFORMANCE_MAX", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(parentCamp.ChannelType, "PerformanceMax", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var name = Truncate(string.IsNullOrWhiteSpace(rec.Name) ? $"Asset Group #{extId}" : rec.Name.Trim(), 200);
-
-            if (assetGroupsByExtId.TryGetValue(extId, out var assetGroup))
+            foreach (var rec in incomingAssetGroups.Where(r => !string.IsNullOrWhiteSpace(r.ExternalId) && !string.IsNullOrWhiteSpace(r.CampaignExternalId)))
             {
-                assetGroup.CampaignId = parentCamp.Id;
-                assetGroup.Name = name;
-                assetGroup.Status = rec.Status;
-            }
-            else
-            {
-                assetGroup = new AssetGroup
+                var extId = rec.ExternalId.Trim();
+                var campExtId = rec.CampaignExternalId.Trim();
+                if (!campaignsByExtId.TryGetValue(campExtId, out var parentCamp))
+                    continue;
+
+                // MUTUAL EXCLUSIVITY RULE: Never create AssetGroups under non-Performance Max campaigns
+                if (!string.Equals(parentCamp.ChannelType, "PERFORMANCE_MAX", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(parentCamp.ChannelType, "PerformanceMax", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var name = Truncate(string.IsNullOrWhiteSpace(rec.Name) ? $"Asset Group #{extId}" : rec.Name.Trim(), 200);
+
+                if (assetGroupsByExtId.TryGetValue(extId, out var assetGroup))
                 {
-                    CampaignId = parentCamp.Id,
-                    ExternalId = extId,
-                    Name = name,
-                    Status = rec.Status,
-                    StartDate = parentCamp.StartDate != default ? parentCamp.StartDate : now,
-                    EndDate = parentCamp.EndDate
-                };
-                await _unitOfWork.AssetGroup.Create(assetGroup);
-                assetGroupsByExtId[extId] = assetGroup;
+                    assetGroup.CampaignId = parentCamp.Id;
+                    assetGroup.Name = name;
+                    assetGroup.Status = rec.Status;
+                }
+                else
+                {
+                    assetGroup = new AssetGroup
+                    {
+                        CampaignId = parentCamp.Id,
+                        ExternalId = extId,
+                        Name = name,
+                        Status = rec.Status,
+                        StartDate = parentCamp.StartDate != default ? parentCamp.StartDate : now,
+                        EndDate = parentCamp.EndDate
+                    };
+                    await _unitOfWork.AssetGroup.Create(assetGroup);
+                    assetGroupsByExtId[extId] = assetGroup;
+                }
+                assetGroupsSynced++;
             }
-            assetGroupsSynced++;
+            if (assetGroupsSynced > 0)
+            {
+                await _unitOfWork.Complete();
+            }
         }
-        await _unitOfWork.Complete();
 
         // F. Upsert Daily Performance Metrics for AssetGroups in Original Account Currency without duplicates
         if (incomingAssetGroupMetrics.Count > 0)
@@ -1678,10 +2204,15 @@ public class GoogleAdsService : IGoogleAdsService
         string errorCode,
         string message)
     {
-        platform.LastSyncStatus = "Failed";
-        platform.LastSyncError = Truncate(message, 1000);
-        _unitOfWork.Platform.Update(platform);
-        await _unitOfWork.Complete();
+        var truncatedError = Truncate(message, 1000);
+        platform.LastSyncStatus = SyncStatus.Failed;
+        platform.LastSyncError = truncatedError;
+
+        await _unitOfWork.Platform.ReleaseSyncLockAsync(
+            platform.Id,
+            SyncStatus.Failed,
+            truncatedError,
+            CancellationToken.None);
 
         return PlatformSyncResultDto.Fail(
             platform.Id,

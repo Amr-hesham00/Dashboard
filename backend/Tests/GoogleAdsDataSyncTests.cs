@@ -873,7 +873,7 @@ public class GoogleAdsDataSyncTests
 
         var platform = await db.platform.SingleAsync(p => p.Id == assoc.Association.PlatformId);
         Assert.Null(platform.LastSyncedAt);
-        Assert.Equal("Failed", platform.LastSyncStatus);
+        Assert.Equal(SyncStatus.Failed, platform.LastSyncStatus);
     }
 
     [Fact]

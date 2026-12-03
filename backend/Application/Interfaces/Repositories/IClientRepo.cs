@@ -9,5 +9,6 @@ public interface IClientRepo : IGenericRepo<Client>
     Task<List<Client>> GetAllWithDetailsAsync();
     Task<Client?> GetByIdWithDetailsAsync(int id);
     Task<IEnumerable<ClientLookupDTO>> GetClientLookupAsync(string userId);
+    Task<Dictionary<int, PlatformMetricsRollupDTO>> GetPlatformMetricsRollupAsync(IEnumerable<int> platformIds);
 }
 

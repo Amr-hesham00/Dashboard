@@ -589,6 +589,12 @@ namespace Dashboard.Infrastructure.Migrations
                         .HasMaxLength(250)
                         .HasColumnType("nvarchar(250)");
 
+                    b.Property<DateOnly?>("BackfillRangeEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("BackfillRangeStartDate")
+                        .HasColumnType("date");
+
                     b.Property<int>("ClientId")
                         .HasColumnType("int");
 
@@ -605,6 +611,12 @@ namespace Dashboard.Infrastructure.Migrations
 
                     b.Property<DateTimeOffset?>("LastBackfillAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("LastCompletedBackfillChunkEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("LastCompletedChunkEndDate")
+                        .HasColumnType("date");
 
                     b.Property<string>("LastSyncError")
                         .HasMaxLength(1000)
@@ -631,6 +643,12 @@ namespace Dashboard.Infrastructure.Migrations
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly?>("SyncRangeEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("SyncRangeStartDate")
+                        .HasColumnType("date");
 
                     b.Property<string>("TimeZone")
                         .HasMaxLength(100)
