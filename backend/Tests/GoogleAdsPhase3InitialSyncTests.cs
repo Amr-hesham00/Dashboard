@@ -517,7 +517,7 @@ public sealed class GoogleAdsPhase3InitialSyncTests : IAsyncLifetime
         await using (var verifyAfterFail = CreateDbContext())
         {
             var dbPlatform = await verifyAfterFail.platform.AsNoTracking().SingleAsync(p => p.Id == platform.Id);
-            Assert.Equal(SyncStatus.Failed, dbPlatform.LastSyncStatus);
+            Assert.Equal(SyncStatus.PartiallySucceeded, dbPlatform.LastSyncStatus);
             Assert.Null(dbPlatform.LastSyncedAt);
             Assert.Null(dbPlatform.LastBackfillAt);
             Assert.Equal(expectedStart, dbPlatform.SyncRangeStartDate);
@@ -570,7 +570,7 @@ public sealed class GoogleAdsPhase3InitialSyncTests : IAsyncLifetime
         await using (var verifyAfterCancel = CreateDbContext())
         {
             var dbPlatform = await verifyAfterCancel.platform.AsNoTracking().SingleAsync(p => p.Id == platform.Id);
-            Assert.Equal(SyncStatus.Failed, dbPlatform.LastSyncStatus);
+            Assert.Equal(SyncStatus.PartiallySucceeded, dbPlatform.LastSyncStatus);
             Assert.Null(dbPlatform.LastSyncedAt);
             Assert.Null(dbPlatform.LastBackfillAt);
             Assert.Equal(allChunks[18].EndDate, dbPlatform.LastCompletedChunkEndDate);

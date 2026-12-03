@@ -16,5 +16,6 @@ public enum SyncStatus
 {
     InProgress,
     Succeeded,
+    PartiallySucceeded,
     Failed
 }

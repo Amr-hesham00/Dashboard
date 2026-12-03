@@ -23,10 +23,6 @@ public class Platform
     public DateOnly? SyncRangeEndDate { get; set; }
     public DateOnly? LastCompletedChunkEndDate { get; set; }
 
-    public DateOnly? BackfillRangeStartDate { get; set; }
-    public DateOnly? BackfillRangeEndDate { get; set; }
-    public DateOnly? LastCompletedBackfillChunkEndDate { get; set; }
-
     public int? OAuthConnectionId { get; set; }
     public OAuthConnection? OAuthConnection { get; set; }
 

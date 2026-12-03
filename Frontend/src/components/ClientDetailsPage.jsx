@@ -1176,6 +1176,8 @@ export default function ClientDetailsPage() {
     } catch (err) {
       if (err?.inProgress || err?.errorCode === 'sync_already_in_progress') {
         setToastMsg('Synchronization is already in progress for this platform.');
+      } else if (err?.partiallySucceeded) {
+        setToastMsg(`${platformKey} sync partially succeeded; retry to finish remaining dates.`);
       } else {
         setToastMsg(`Failed to refresh ${platformKey} data.`);
       }

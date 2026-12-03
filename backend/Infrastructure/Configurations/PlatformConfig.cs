@@ -49,15 +49,6 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
         builder.Property(p => p.LastCompletedChunkEndDate)
                .HasColumnType("date");
 
-        builder.Property(p => p.BackfillRangeStartDate)
-               .HasColumnType("date");
-
-        builder.Property(p => p.BackfillRangeEndDate)
-               .HasColumnType("date");
-
-        builder.Property(p => p.LastCompletedBackfillChunkEndDate)
-               .HasColumnType("date");
-
         builder.HasIndex(p => new { p.PlatformType, p.ExternalAccountId });
 
         // Clients has many Platforms

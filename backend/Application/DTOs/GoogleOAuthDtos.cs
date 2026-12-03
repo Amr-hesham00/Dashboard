@@ -345,6 +345,7 @@ public class PlatformSyncResultDto
     public DateOnly? SyncedToDate { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
     public DateTimeOffset? LastBackfillAt { get; set; }
+    public string? SyncStatus { get; set; }
     public string? ErrorCode { get; set; }
     public string Message { get; set; } = null!;
 
@@ -354,7 +355,8 @@ public class PlatformSyncResultDto
         PlatformType platformType,
         string errorCode,
         string message,
-        bool skippedBecauseRunning = false) =>
+        bool skippedBecauseRunning = false,
+        string? syncStatus = null) =>
         new()
         {
             Success = false,
@@ -363,6 +365,7 @@ public class PlatformSyncResultDto
             PlatformType = platformType.ToString(),
             ErrorCode = errorCode,
             Message = message,
-            SkippedBecauseRunning = skippedBecauseRunning
+            SkippedBecauseRunning = skippedBecauseRunning,
+            SyncStatus = syncStatus
         };
 }

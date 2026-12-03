@@ -14,7 +14,4 @@ public interface IPlatformRepo : IGenericRepo<Platform>
     Task ReleaseSyncLockAsync(int platformId, SyncStatus status, string? error, CancellationToken cancellationToken = default);
     Task RecordCompletedSyncChunkAsync(int platformId, DateOnly rangeStartDate, DateOnly rangeEndDate, DateOnly completedChunkEndDate, CancellationToken cancellationToken = default);
     Task ResetSyncChunkProgressAsync(int platformId, DateOnly? rangeStartDate = null, DateOnly? rangeEndDate = null, CancellationToken cancellationToken = default);
-    Task CompleteIncrementalSyncAsync(int platformId, DateTimeOffset syncedAt, DateOnly? backfillRangeStartDate, DateOnly? backfillRangeEndDate, DateOnly? lastCompletedBackfillChunkEndDate, CancellationToken cancellationToken = default);
-    Task RecordCompletedBackfillChunkAsync(int platformId, DateOnly rangeStartDate, DateOnly rangeEndDate, DateOnly completedChunkEndDate, CancellationToken cancellationToken = default);
-    Task ResetBackfillChunkProgressAsync(int platformId, DateOnly? rangeStartDate = null, DateOnly? rangeEndDate = null, CancellationToken cancellationToken = default);
 }

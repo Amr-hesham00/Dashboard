@@ -142,6 +142,8 @@ export async function syncGoogleAdsPlatformApi(clientId, platformId) {
     const error = new Error(data.message || 'Failed to synchronize Google Ads data.');
     error.status = response.status;
     error.errorCode = data.errorCode;
+    error.syncStatus = data.syncStatus;
+    error.partiallySucceeded = data.syncStatus === 'PartiallySucceeded';
     error.inProgress = response.status === 409 || data.errorCode === 'sync_already_in_progress';
     throw error;
   }
