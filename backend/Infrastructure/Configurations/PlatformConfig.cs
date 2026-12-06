@@ -40,6 +40,10 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
         builder.Property(p => p.LastSyncError)
                .HasMaxLength(1000);
 
+        builder.Property(p => p.SyncLockExpiresAt);
+
+        builder.Property(p => p.SyncLockToken);
+
         builder.Property(p => p.SyncRangeStartDate)
                .HasColumnType("date");
 

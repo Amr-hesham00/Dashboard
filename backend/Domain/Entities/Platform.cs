@@ -18,6 +18,8 @@ public class Platform
     public DateTimeOffset? LastBackfillAt { get; set; }
     public SyncStatus? LastSyncStatus { get; set; }
     public string? LastSyncError { get; set; }
+    public DateTimeOffset? SyncLockExpiresAt { get; set; }
+    public Guid? SyncLockToken { get; set; }
 
     public DateOnly? SyncRangeStartDate { get; set; }
     public DateOnly? SyncRangeEndDate { get; set; }

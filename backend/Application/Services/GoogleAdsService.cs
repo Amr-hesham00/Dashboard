@@ -25,6 +25,7 @@ public class GoogleAdsService : IGoogleAdsService
     public const int BackfillWindowDays = 30;
     public const int BackfillIntervalDays = 7;
     public const int MaxDateChunkDays = 7;
+    public static readonly TimeSpan SyncLockDuration = TimeSpan.FromMinutes(5);
     private const int MaxRetryAttempts = 3;
 
     private const string DirectAndMccAdvertiserQuery = @"
@@ -585,9 +586,15 @@ public class GoogleAdsService : IGoogleAdsService
                 "Platform does not have a valid Google Ads Customer ID.");
         }
 
-        // 2. Atomic cross-instance concurrency protection via LastSyncStatus transition
-        var lockAcquired = await _unitOfWork.Platform.TryAcquireSyncLockAsync(platform.Id, cancellationToken);
-        if (!lockAcquired)
+        // 2. Atomic cross-instance concurrency protection via LastSyncStatus + lease expiration + ownership token
+        var lockNow = _timeProvider.GetUtcNow();
+        var lockExpiresAt = lockNow + SyncLockDuration;
+        var acquiredToken = await _unitOfWork.Platform.TryAcquireSyncLockAsync(
+            platform.Id,
+            lockNow,
+            lockExpiresAt,
+            cancellationToken);
+        if (!acquiredToken.HasValue)
         {
             return PlatformSyncResultDto.Fail(
                 platform.Id,
@@ -598,8 +605,12 @@ public class GoogleAdsService : IGoogleAdsService
                 skippedBecauseRunning: true);
         }
 
-        // Keep tracked entity aligned with the atomic database transition
+        var lockToken = acquiredToken.Value;
+
+        // Keep tracked entity aligned with the entity in the DB
         platform.LastSyncStatus = SyncStatus.InProgress;
+        platform.SyncLockExpiresAt = lockExpiresAt;
+        platform.SyncLockToken = lockToken;
 
         bool hasPersistedChunks = false;
 
@@ -618,7 +629,8 @@ public class GoogleAdsService : IGoogleAdsService
                 return await MarkPlatformSyncFailedAsync(
                      platform,
                     GoogleOAuthErrorCodes.NotConnected,
-                    "No OAuth user is associated with this Google Ads platform.");
+                    "No OAuth user is associated with this Google Ads platform.",
+                    lockToken: lockToken);
             }
 
             var credentials = await _googleOAuthService.GetValidCredentialsAsync(userId, cancellationToken);
@@ -628,12 +640,13 @@ public class GoogleAdsService : IGoogleAdsService
                 return await MarkPlatformSyncFailedAsync(
                     platform,
                     errCode,
-                    "Google Ads OAuth credentials are invalid, expired, or revoked.");
+                    "Google Ads OAuth credentials are invalid, expired, or revoked.",
+                    lockToken: lockToken);
             }
 
             var loginCustomerId = NormalizeCustomerId(platform.ManagerAccountId);
 
-            // 4. Retrieve Account Information, Campaigns, Ad Groups, and Ads (with transient retry)
+            // 4. Retrieve Account Information, Campaigns, Ad Groups, and Ads "|metadata" (with transient retry)
             GoogleAdsAccountDetailsDto? accountDetails;
             IReadOnlyList<GoogleAdsCampaignRecordDto> campaignRecords;
             IReadOnlyList<GoogleAdsAdGroupRecordDto> adGroupRecords;
@@ -682,7 +695,8 @@ public class GoogleAdsService : IGoogleAdsService
                 return await MarkPlatformSyncFailedAsync(
                     platform,
                     errorCode,
-                    $"Failed to retrieve Google Ads account data ({errorCode}).");
+                    $"Failed to retrieve Google Ads account data ({errorCode}).",
+                    lockToken: lockToken);
             }
 
             // 5. Calculate date range using the Google Ads account's timezone and consistent inclusive boundaries
@@ -733,7 +747,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.LastCompletedChunkEndDate.Value >= startDate &&
                 platform.LastCompletedChunkEndDate.Value <= accountToday;
 
-            if (hasValidCheckpoint)
+            if (hasValidCheckpoint) // if chunks persisted, then it will be true
             {
                 completedThrough = platform.LastCompletedChunkEndDate!.Value;
                 effectiveRangeStart = platform.SyncRangeStartDate!.Value;
@@ -743,11 +757,16 @@ public class GoogleAdsService : IGoogleAdsService
                      platform.SyncRangeEndDate.HasValue ||
                      platform.LastCompletedChunkEndDate.HasValue)
             {
-                await _unitOfWork.Platform.ResetSyncChunkProgressAsync(
-                    platform.Id,
-                    startDate,
-                    accountToday,
-                    cancellationToken);
+                if (!await _unitOfWork.Platform.ResetSyncChunkProgressAsync(
+                        platform.Id,
+                        startDate,
+                        accountToday,
+                        lockToken,
+                        cancellationToken))
+                {
+                    throw new SyncLockLostException(platform.Id);
+                }
+
                 platform.SyncRangeStartDate = startDate;
                 platform.SyncRangeEndDate = accountToday;
                 platform.LastCompletedChunkEndDate = null;
@@ -768,6 +787,8 @@ public class GoogleAdsService : IGoogleAdsService
             foreach (var (chunkStart, chunkEnd) in chunks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                await RenewSyncLockOrThrowAsync(platform, lockToken, cancellationToken);
 
                 IReadOnlyList<GoogleAdsDailyMetricRecordDto> chunkMetrics;
                 IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto> chunkAssetGroupMetrics =
@@ -819,7 +840,8 @@ public class GoogleAdsService : IGoogleAdsService
                         platform,
                         errorCode,
                         $"Failed to retrieve Google Ads daily metrics for {chunkStart:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd} ({errorCode}).",
-                        hasPersistedChunks);
+                        hasPersistedChunks,
+                        lockToken);
                 }
 
                 int chunkCampaigns = 0;
@@ -833,9 +855,12 @@ public class GoogleAdsService : IGoogleAdsService
                 {
                     ct.ThrowIfCancellationRequested();
 
+                    // Atomically verify and extend lock ownership inside the transaction (holds row lock until commit)
+                    await RenewSyncLockOrThrowAsync(platform, lockToken, ct);
+
                     if (shouldPersistHierarchy)
                     {
-                        await ApplyAccountMetadataAsync(platform, accountDetails, formattedExtId);
+                        await ApplyAccountMetadataAsync(platform, accountDetails, formattedExtId); // first 'inprogress' status save is here!!
                     }
 
                     (chunkCampaigns, chunkAdSets, chunkAds, chunkAssetGroups, chunkMetricsUpserted) =
@@ -850,15 +875,19 @@ public class GoogleAdsService : IGoogleAdsService
                             chunkStart,
                             chunkEnd,
                             now);
-                }, cancellationToken);
 
-                // Record chunk completion durably ONLY after its persistence transaction has committed successfully
-                await _unitOfWork.Platform.RecordCompletedSyncChunkAsync(
-                    platform.Id,
-                    effectiveRangeStart,
-                    accountToday,
-                    chunkEnd,
-                    CancellationToken.None);
+                    // Record chunk completion atomically in the same transaction under lock ownership
+                    if (!await _unitOfWork.Platform.RecordCompletedSyncChunkAsync(
+                            platform.Id,
+                            effectiveRangeStart,
+                            accountToday,
+                            chunkEnd,
+                            lockToken,
+                            ct))
+                    {
+                        throw new SyncLockLostException(platform.Id);
+                    }
+                }, cancellationToken);
 
                 platform.SyncRangeStartDate = effectiveRangeStart;
                 platform.SyncRangeEndDate = accountToday;
@@ -876,17 +905,21 @@ public class GoogleAdsService : IGoogleAdsService
                 }
 
                 metricsUpsertedCount += chunkMetricsUpserted;
+
+                // foreach end
             }
 
             // 8. Update final synchronization metadata ONLY after all required chunks have succeeded
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!hierarchyPersistedInThisRun)
+            await _unitOfWork.ExecuteInTransactionAsync(async ct =>
             {
-                await _unitOfWork.ExecuteInTransactionAsync(async ct =>
-                {
-                    ct.ThrowIfCancellationRequested();
+                ct.ThrowIfCancellationRequested();
 
+                await RenewSyncLockOrThrowAsync(platform, lockToken, ct);
+
+                if (!hierarchyPersistedInThisRun)
+                {
                     await ApplyAccountMetadataAsync(platform, accountDetails, formattedExtId);
 
                     (campaignsSyncedCount, adSetsSyncedCount, adsSyncedCount, assetGroupsSyncedCount, _) =
@@ -901,18 +934,12 @@ public class GoogleAdsService : IGoogleAdsService
                             startDate,
                             accountToday,
                             now);
+                }
 
-                    FinalizePlatformSyncMetadata(platform, now, isBackfillDue);
-                    _unitOfWork.Platform.Update(platform);
-                    await _unitOfWork.Complete();
-                }, cancellationToken);
-            }
-            else
-            {
                 FinalizePlatformSyncMetadata(platform, now, isBackfillDue);
                 _unitOfWork.Platform.Update(platform);
                 await _unitOfWork.Complete();
-            }
+            }, cancellationToken);
 
             _logger.LogInformation(
                 "Successfully synchronized Google Ads Platform {PlatformId} for Client {ClientId}: Campaigns={Campaigns}, AdSets={AdSets}, Ads={Ads}, AssetGroups={AssetGroups}, Metrics={Metrics}, Dates={Start}..{End}, TimeZone={TimeZone}, Initial={Initial}, Backfill={Backfill}.",
@@ -955,6 +982,21 @@ public class GoogleAdsService : IGoogleAdsService
                 Message = "Google Ads data synchronized successfully."
             };
         }
+        catch (SyncLockLostException)
+        {
+            _logger.LogWarning(
+                "Google Ads synchronization aborted because lock ownership was lost for Platform {PlatformId} (Client {ClientId}).",
+                platform.Id,
+                platform.ClientId);
+
+            return PlatformSyncResultDto.Fail(
+                platform.Id,
+                platform.ClientId,
+                platform.PlatformType,
+                GoogleOAuthErrorCodes.SyncAlreadyInProgress,
+                "Synchronization lock expired and was acquired by another process.",
+                skippedBecauseRunning: true);
+        }
         catch (OperationCanceledException)
         {
             _logger.LogWarning(
@@ -966,7 +1008,8 @@ public class GoogleAdsService : IGoogleAdsService
                 platform,
                 GoogleOAuthErrorCodes.SyncFailed,
                 "Synchronization was cancelled.",
-                hasPersistedChunks);
+                hasPersistedChunks,
+                lockToken);
 
             throw;
         }
@@ -982,7 +1025,8 @@ public class GoogleAdsService : IGoogleAdsService
                 platform,
                 GoogleOAuthErrorCodes.SyncFailed,
                 $"Unexpected error during Google Ads synchronization: {ex.Message}",
-                hasPersistedChunks);
+                hasPersistedChunks,
+                lockToken);
         }
     }
 
@@ -1105,9 +1149,42 @@ public class GoogleAdsService : IGoogleAdsService
 
         platform.LastSyncStatus = SyncStatus.Succeeded;
         platform.LastSyncError = null;
+        platform.SyncLockExpiresAt = null;
+        platform.SyncLockToken = null;
         platform.SyncRangeStartDate = null;
         platform.SyncRangeEndDate = null;
         platform.LastCompletedChunkEndDate = null;
+    }
+
+    /// <summary>
+    /// extends the synchronization lock for the specified <paramref name="platform"/>, throwing an exception if the lock is no longer held.
+    /// </summary>
+    private async Task RenewSyncLockOrThrowAsync(
+        Platform platform,
+        Guid lockToken,
+        CancellationToken cancellationToken)
+    {
+        var newExpiresAt = _timeProvider.GetUtcNow() + SyncLockDuration;
+        var renewed = await _unitOfWork.Platform.RenewSyncLockAsync(
+            platform.Id,
+            lockToken,
+            newExpiresAt,
+            cancellationToken);
+
+        if (!renewed)
+        {
+            throw new SyncLockLostException(platform.Id);
+        }
+
+        platform.SyncLockExpiresAt = newExpiresAt;
+    }
+
+    private sealed class SyncLockLostException : Exception
+    {
+        public SyncLockLostException(int platformId)
+            : base($"Sync lock for platform '{platformId}' expired or was acquired by another process.")
+        {
+        }
     }
 
     /// <summary>
@@ -1944,18 +2021,32 @@ public class GoogleAdsService : IGoogleAdsService
         Platform platform,
         string errorCode,
         string message,
-        bool hasPersistedChunks = false)
+        bool hasPersistedChunks = false,
+        Guid? lockToken = null)
     {
         var truncatedError = Truncate(message, 1000);
         var outcomeStatus = hasPersistedChunks ? SyncStatus.PartiallySucceeded : SyncStatus.Failed;
-        platform.LastSyncStatus = outcomeStatus;
-        platform.LastSyncError = truncatedError;
 
-        await _unitOfWork.Platform.ReleaseSyncLockAsync(
+        var released = await _unitOfWork.Platform.ReleaseSyncLockAsync(
             platform.Id,
             outcomeStatus,
             truncatedError,
+            lockToken,
             CancellationToken.None);
+
+        if (released)
+        {
+            platform.LastSyncStatus = outcomeStatus;
+            platform.LastSyncError = truncatedError;
+            platform.SyncLockExpiresAt = null;
+            platform.SyncLockToken = null;
+        }
+        else if (lockToken.HasValue)
+        {
+            _logger.LogWarning(
+                "Skipped releasing sync lock for Platform {PlatformId} because lock ownership had already been lost.",
+                platform.Id);
+        }
 
         return PlatformSyncResultDto.Fail(
             platform.Id,
@@ -1963,7 +2054,7 @@ public class GoogleAdsService : IGoogleAdsService
             platform.PlatformType,
             errorCode,
             message,
-            syncStatus: outcomeStatus.ToString());
+            syncStatus: released ? outcomeStatus.ToString() : null);
     }
 
     // ─── Mapping & Parsing Helpers ───────────────────────────────────────────────────
