@@ -4432,46 +4432,6 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
 
   return (
     <div>
-      {/* Simple, Friendly Disconnection Notice */}
-      {!isConnected && (
-        <div className="alert bg-warning-subtle border-0 rounded-3 p-3 p-md-4 mb-4 shadow-sm">
-          <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
-            <div className="d-flex align-items-center gap-3">
-              <div
-                className="rounded-circle bg-warning bg-opacity-25 text-warning-emphasis d-flex align-items-center justify-content-center flex-shrink-0"
-                style={{ width: 44, height: 44 }}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-              </div>
-              <div>
-                <h6 className="fw-bold mb-1 text-body-emphasis">{platform.label} is currently disconnected for {clientName}</h6>
-                <p className="text-secondary small mb-0">
-                  Showing saved results from your last sync ({connectionState?.lastSyncDate || connectionState?.lastSync || 'earlier'}). Reconnect your account anytime to fetch live updates.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex-shrink-0">
-              <button
-                className="btn btn-warning btn-sm d-inline-flex align-items-center gap-2 px-3 py-2 fw-semibold rounded-2 shadow-xs"
-                onClick={onReconnect}
-                title={`Reconnect ${platform.label}`}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                </svg>
-                <span>Reconnect Platform</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ─── Platform KPIs & Interval Bar with Customize KPIs Button & Platform Refresh Button ─── */}
       <div className="mb-4">
         <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">

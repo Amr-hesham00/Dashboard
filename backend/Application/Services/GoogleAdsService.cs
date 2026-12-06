@@ -319,7 +319,22 @@ public class GoogleAdsService : IGoogleAdsService
                 "You do not have permission to associate a Google Ads account with this Dashboard Client.");
         }
 
-        // 3. Ensure user has an active Google Ads connection
+        // 3. Enforce permanent one-to-one association between Client and its original Google Ads account
+        var existingClientPlatform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, PlatformType.GoogleAds);
+        var originalCustomerId = NormalizeCustomerId(existingClientPlatform?.ExternalAccountId);
+        if (!string.IsNullOrEmpty(originalCustomerId) &&
+            !string.Equals(originalCustomerId, normalizedCustomerId, StringComparison.Ordinal))
+        {
+            _logger.LogWarning(
+                "User {UserId} attempted to change Client {ClientId} Google Ads association from {OriginalCustomerId} to {RequestedCustomerId}.",
+                userId, client.Id, originalCustomerId, normalizedCustomerId);
+
+            return SelectGoogleAdsAccountResultDto.Fail(
+                GoogleOAuthErrorCodes.AccountAssociationImmutable,
+                $"Client '{client.CompanyName}' is permanently associated with Google Ads account '{FormatCustomerId(originalCustomerId)}' and cannot be linked to a different account ('{FormatCustomerId(normalizedCustomerId)}').");
+        }
+
+        // 4. Ensure user has an active Google Ads connection
         var connection = await _unitOfWork.OAuthConnection.GetByUserIdAsync(userId, PlatformType.GoogleAds);
         if (connection is null || string.IsNullOrEmpty(connection.RefreshTokenEncrypted))
         {
@@ -378,7 +393,7 @@ public class GoogleAdsService : IGoogleAdsService
         }
 
         // 7. Persist association on the Client's Platform record (preserving LastSyncedAt & LastBackfillAt on reconnection)
-        var platform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, PlatformType.GoogleAds);
+        var platform = existingClientPlatform;
         if (platform is null)
         {
             platform = new Platform
@@ -391,12 +406,6 @@ public class GoogleAdsService : IGoogleAdsService
         }
         else
         {
-            if (!string.Equals(platform.ExternalAccountId, matchedAccount.CustomerId, StringComparison.Ordinal))
-            {
-                platform.SyncRangeStartDate = null;
-                platform.SyncRangeEndDate = null;
-                platform.LastCompletedChunkEndDate = null;
-            }
             _unitOfWork.Platform.Update(platform);
         }
 
@@ -484,11 +493,9 @@ public class GoogleAdsService : IGoogleAdsService
         var platform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, PlatformType.GoogleAds);
         if (platform is not null)
         {
-            // Preserve LastSyncedAt, LastBackfillAt, and all synchronized database records so reconnection resumes cleanly
+            // Preserve ExternalAccountId, AccountName, ManagerAccountId, LastSyncedAt, LastBackfillAt,
+            // and all synchronized database records so the 1-to-1 association survives disconnection and resumes cleanly
             platform.Status = PlatformStatus.NotConnected;
-            platform.ExternalAccountId = null;
-            platform.AccountName = null;
-            platform.ManagerAccountId = null;
             platform.OAuthConnectionId = null;
             platform.SyncRangeStartDate = null;
             platform.SyncRangeEndDate = null;

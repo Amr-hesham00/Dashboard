@@ -494,13 +494,13 @@ public class GoogleAdsDiscoveryAndSelectionTests
             clientA.Id);
 
         // Assert:
-        // 1. Client A's Google Ads association is deactivated/cleared
+        // 1. Client A's Google Ads connection is deactivated while retaining its original Google Ads account identity
         Assert.True(disconnectResult.Success);
         var platformA = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
         Assert.Equal(PlatformStatus.NotConnected, platformA.Status);
-        Assert.Null(platformA.ExternalAccountId);
-        Assert.Null(platformA.AccountName);
-        Assert.Null(platformA.ManagerAccountId);
+        Assert.Equal("1757564917", platformA.ExternalAccountId);
+        Assert.Equal("Alshiaka test client acc", platformA.AccountName);
+        Assert.Equal("3674643588", platformA.ManagerAccountId);
         Assert.Null(platformA.OAuthConnectionId);
 
         // 2. UserA's Google OAuth connection and stored tokens remain intact
@@ -550,6 +550,61 @@ public class GoogleAdsDiscoveryAndSelectionTests
         var platform = await db.platform.SingleAsync(p => p.ClientId == client.Id && p.PlatformType == PlatformType.GoogleAds);
         Assert.Equal(PlatformStatus.NotConnected, platform.Status);
         Assert.Null(platform.ExternalAccountId);
+    }
+
+    [Fact]
+    public async Task OneToOneGoogleAdsAssociation_EnforcesOriginalAccountAcrossConnectDisconnectReconnect()
+    {
+        // Arrange: UserA has Client A, Client B, and access to Google Ads accounts 1757564917 (X) and 9750530064 (Y)
+        var (_, adsService, db, _) = CreateTestHarness();
+        await SeedConnectedUserAsync(db, UserA);
+        var clientA = await SeedClientAsync(db, UserA, "Client A");
+        var clientB = await SeedClientAsync(db, UserA, "Client B");
+
+        // 1. First connection: Client A -> Account X (Allowed)
+        var firstConnect = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "1757564917" });
+        Assert.True(firstConnect.Success);
+
+        // 5. Change selected Google Ads account while already connected: Client A -> Account Y (Not allowed)
+        var changeWhileConnected = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "9750530064" });
+        Assert.False(changeWhileConnected.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.AccountAssociationImmutable, changeWhileConnected.ErrorCode);
+
+        // 2. Disconnect Account X (Allowed, retains original Google Ads account identity)
+        var disconnect = await adsService.DisconnectClientAccountAsync(UserA, clientA.Id);
+        Assert.True(disconnect.Success);
+
+        var disconnectedPlatform = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
+        Assert.Equal(PlatformStatus.NotConnected, disconnectedPlatform.Status);
+        Assert.Equal("1757564917", disconnectedPlatform.ExternalAccountId);
+
+        // 4. Reconnect Client A -> Account Y while disconnected (Rejected)
+        var reconnectDifferent = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "9750530064" });
+        Assert.False(reconnectDifferent.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.AccountAssociationImmutable, reconnectDifferent.ErrorCode);
+
+        // Also ensure Client B cannot claim Account X while Client A is disconnected
+        var otherClientSteal = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientB.Id, CustomerId = "1757564917" });
+        Assert.False(otherClientSteal.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.CustomerAlreadyLinked, otherClientSteal.ErrorCode);
+
+        // 3. Reconnect Client A -> Account X (Allowed)
+        var reconnectSame = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "1757564917" });
+        Assert.True(reconnectSame.Success);
+
+        var reconnectedPlatform = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
+        Assert.Equal(PlatformStatus.Connected, reconnectedPlatform.Status);
+        Assert.Equal("1757564917", reconnectedPlatform.ExternalAccountId);
     }
 
     [Fact]

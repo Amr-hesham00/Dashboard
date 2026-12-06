@@ -106,6 +106,7 @@ public static class GoogleOAuthErrorCodes
     public const string ClientNotFound = "client_not_found";
     public const string UnauthorizedClient = "unauthorized_client";
     public const string CustomerAlreadyLinked = "customer_already_linked";
+    public const string AccountAssociationImmutable = "account_association_immutable";
     public const string UnsupportedCustomerCurrency = "unsupported_customer_currency";
 
     // Synchronization errors

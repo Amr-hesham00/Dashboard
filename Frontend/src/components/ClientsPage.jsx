@@ -210,8 +210,8 @@ export default function ClientsPage() {
             : rawId;
         map[key] = {
           connected: isConnected,
-          accountId: isConnected ? formattedId : '',
-          accountName: isConnected ? (p.accountName || '') : '',
+          accountId: isConnected || key === 'google' ? formattedId : '',
+          accountName: isConnected || key === 'google' ? (p.accountName || '') : '',
         };
       });
     }
@@ -799,25 +799,48 @@ export default function ClientsPage() {
     setShowGoogleAccountsModal(true);
     setGoogleAccountsLoading(true);
 
+    const targetClientObj =
+      clientForAssociation ||
+      clients.find((c) => String(c.id ?? c.clientId) === String(defaultClientId)) ||
+      (connectClient && String(connectClient.id ?? connectClient.clientId) === String(defaultClientId) ? connectClient : null);
+    const existingGooglePlat = targetClientObj?.platforms?.find(
+      (p) => p.key === 'google' || p.platformType === 0 || p.platformType === 'GoogleAds'
+    );
+    const lockedCustomerId = (existingGooglePlat?.accountId || '').replace(/-/g, '');
+
     try {
       const discovery = await getGoogleAdsAccountsApi();
       const accountsList = discovery?.accounts || [];
       setGoogleAccounts(accountsList);
       setGoogleStatus((prev) => ({ ...prev, connected: true }));
 
-      // Pre-select the client's existing account if linked, or the first unlinked selectable Advertiser account
-      const existingForClient = accountsList.find(
-        (a) => !a.isManager && a.canSelect !== false && String(a.associatedClientId) === String(defaultClientId)
-      );
-      const firstUnlinkedAdvertiser = accountsList.find(
-        (a) => !a.isManager && a.canSelect !== false && !a.associatedClientId
-      );
-      const firstAdvertiser =
-        existingForClient ||
-        firstUnlinkedAdvertiser ||
-        accountsList.find((a) => !a.isManager && a.canSelect !== false);
-      if (firstAdvertiser) {
-        setSelectedGoogleCustomerId(firstAdvertiser.customerId);
+      if (lockedCustomerId) {
+        const originalAccount = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && a.customerId === lockedCustomerId
+        );
+        if (originalAccount) {
+          setSelectedGoogleCustomerId(originalAccount.customerId);
+        } else {
+          setSelectedGoogleCustomerId('');
+          setGoogleAccountsError(
+            `This client is permanently linked to Google Ads account ${existingGooglePlat?.accountId || lockedCustomerId}, which was not found under your current Google connection.`
+          );
+        }
+      } else {
+        // Pre-select the client's existing account if linked, or the first unlinked selectable Advertiser account
+        const existingForClient = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && String(a.associatedClientId) === String(defaultClientId)
+        );
+        const firstUnlinkedAdvertiser = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && !a.associatedClientId
+        );
+        const firstAdvertiser =
+          existingForClient ||
+          firstUnlinkedAdvertiser ||
+          accountsList.find((a) => !a.isManager && a.canSelect !== false);
+        if (firstAdvertiser) {
+          setSelectedGoogleCustomerId(firstAdvertiser.customerId);
+        }
       }
     } catch (err) {
       setGoogleAccountsError(err.message || 'Failed to discover accessible Google Ads accounts.');
@@ -860,6 +883,16 @@ export default function ClientsPage() {
       existingGooglePlat?.accountId ||
       '';
 
+    if (
+      existingAccountId &&
+      existingAccountId.replace(/-/g, '') !== String(selectedGoogleCustomerId).replace(/-/g, '')
+    ) {
+      setGoogleAccountsError(
+        `This client is permanently linked to Google Ads account ${existingAccountId} and cannot be changed to a different account.`
+      );
+      return;
+    }
+
     setGoogleAccountsError('');
     setPendingGoogleConfirm({
       clientId: Number(selectedGoogleClientId),
@@ -868,11 +901,7 @@ export default function ClientsPage() {
       customerId: selectedGoogleCustomerId,
       formattedCustomerId: chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
       accountName: chosenAccount?.descriptiveName || `Google Ads Account (${selectedGoogleCustomerId})`,
-      existingAccountId:
-        existingAccountId &&
-          existingAccountId.replace(/-/g, '') !== String(selectedGoogleCustomerId).replace(/-/g, '')
-          ? existingAccountId
-          : null,
+      existingAccountId: null,
     });
   };
 
@@ -988,7 +1017,11 @@ export default function ClientsPage() {
       if (connectClient) {
         setPlatformsState((prev) => ({
           ...prev,
-          google: { connected: false, accountId: '', accountName: '' },
+          google: {
+            connected: false,
+            accountId: prev.google?.accountId || '',
+            accountName: prev.google?.accountName || '',
+          },
         }));
       }
       setGoogleToast({
@@ -1027,8 +1060,8 @@ export default function ClientsPage() {
         ...prev,
         google: {
           connected: false,
-          accountId: '',
-          accountName: '',
+          accountId: prev.google?.accountId || '',
+          accountName: prev.google?.accountName || '',
         },
       }));
       setGoogleToast({
@@ -1991,7 +2024,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', zIndex: 1060 }}
             tabIndex="-1"
-            onClick={closeConnectModal}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2067,6 +2099,10 @@ export default function ClientsPage() {
                                   <div className="text-secondary text-truncate font-monospace" style={{ fontSize: '0.88rem' }}>
                                     {state.accountName ? `${state.accountName} (${state.accountId})` : `ID: ${state.accountId}`}
                                   </div>
+                                ) : platform.key === 'google' && state.accountId ? (
+                                  <div className="text-secondary text-truncate font-monospace" style={{ fontSize: '0.88rem' }}>
+                                    Disconnected · {state.accountName ? `${state.accountName} (${state.accountId})` : `ID: ${state.accountId}`}
+                                  </div>
                                 ) : (
                                   <div className="text-secondary text-truncate" style={{ fontSize: '0.88rem' }}>
                                     Not connected
@@ -2079,15 +2115,6 @@ export default function ClientsPage() {
                             <div className="d-flex align-items-center gap-2 flex-shrink-0">
                               {state.connected ? (
                                 <>
-                                  {platform.key === 'google' && googleStatus.connected && (
-                                    <button
-                                      className="btn btn-light border px-3 py-2 rounded-3"
-                                      onClick={() => openGoogleAccountsModal(connectClient)}
-                                      disabled={isConnecting || googleAccountsLoading}
-                                    >
-                                      <span className="fw-medium" style={{ fontSize: '0.88rem' }}>Change</span>
-                                    </button>
-                                  )}
                                   <button
                                     className="btn btn-outline-danger px-3 py-2 rounded-3"
                                     onClick={() =>
@@ -2110,7 +2137,9 @@ export default function ClientsPage() {
                                   onClick={() => openGoogleAccountsModal(connectClient)}
                                   disabled={isConnecting || googleAccountsLoading}
                                 >
-                                  <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>Select Account</span>
+                                  <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>
+                                    {state.accountId ? 'Reconnect' : 'Select Account'}
+                                  </span>
                                 </button>
                               ) : (
                                 <button
@@ -2171,7 +2200,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', zIndex: 1080 }}
             tabIndex="-1"
-            onClick={() => !associatingGoogleAccount && setShowGoogleAccountsModal(false)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2236,51 +2264,80 @@ export default function ClientsPage() {
                       <div className="text-center py-5 text-secondary">
                         No Google Ads accounts found for this Google account.
                       </div>
-                    ) : (
-                      <div className="d-flex flex-column gap-2.5">
-                        {googleAccounts.map((acc) => {
-                          const isSelected = selectedGoogleCustomerId === acc.customerId;
-                          return (
-                            <div
-                              key={acc.customerId}
-                              onClick={() => setSelectedGoogleCustomerId(acc.customerId)}
-                              className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
-                                ? 'border-primary bg-primary-subtle bg-opacity-10'
-                                : 'bg-body'
-                                }`}
-                              style={{ cursor: 'pointer', padding: '1rem 1.25rem' }}
-                            >
-                              <div className="d-flex align-items-center gap-3 min-w-0">
-                                <input
-                                  type="radio"
-                                  name="googleAdsCustomerAccount"
-                                  className="form-check-input mt-0 flex-shrink-0"
-                                  style={{ width: '1.15rem', height: '1.15rem' }}
-                                  checked={isSelected}
-                                  onChange={() => setSelectedGoogleCustomerId(acc.customerId)}
-                                />
-                                <div className="text-truncate">
-                                  <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
-                                    {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
-                                  </div>
-                                  {acc.associatedClientName && (
-                                    <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
-                                      Linked to {acc.associatedClientName}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                              <span
-                                className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
-                                style={{ fontSize: '0.88rem' }}
-                              >
-                                {acc.formattedCustomerId || acc.customerId}
-                              </span>
+                    ) : (() => {
+                      const targetClientObj =
+                        clients.find((c) => String(c.id ?? c.clientId) === String(selectedGoogleClientId)) ||
+                        (connectClient && String(connectClient.id ?? connectClient.clientId) === String(selectedGoogleClientId) ? connectClient : null);
+                      const existingGooglePlat = targetClientObj?.platforms?.find(
+                        (p) => p.key === 'google' || p.platformType === 0 || p.platformType === 'GoogleAds'
+                      );
+                      const lockedCustomerId = (existingGooglePlat?.accountId || '').replace(/-/g, '');
+
+                      return (
+                        <div className="d-flex flex-column gap-2.5">
+                          {lockedCustomerId && (
+                            <div className="alert alert-info py-2 px-3 mb-1 rounded-3" style={{ fontSize: '0.88rem' }}>
+                              This client is permanently linked to Google Ads account{' '}
+                              <code className="fw-bold">{existingGooglePlat?.accountId || lockedCustomerId}</code>.
+                              Only the original account can be reconnected.
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          )}
+                          {googleAccounts.map((acc) => {
+                            const isSelected = selectedGoogleCustomerId === acc.customerId;
+                            const isLockedOut = Boolean(lockedCustomerId && acc.customerId !== lockedCustomerId);
+                            return (
+                              <div
+                                key={acc.customerId}
+                                onClick={() => {
+                                  if (!isLockedOut) setSelectedGoogleCustomerId(acc.customerId);
+                                }}
+                                className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
+                                  ? 'border-primary bg-primary-subtle bg-opacity-10'
+                                  : isLockedOut
+                                    ? 'bg-light'
+                                    : 'bg-body'
+                                  }`}
+                                style={{
+                                  cursor: isLockedOut ? 'not-allowed' : 'pointer',
+                                  opacity: isLockedOut ? 0.55 : 1,
+                                  padding: '1rem 1.25rem',
+                                }}
+                              >
+                                <div className="d-flex align-items-center gap-3 min-w-0">
+                                  <input
+                                    type="radio"
+                                    name="googleAdsCustomerAccount"
+                                    className="form-check-input mt-0 flex-shrink-0"
+                                    style={{ width: '1.15rem', height: '1.15rem' }}
+                                    checked={isSelected}
+                                    disabled={isLockedOut}
+                                    onChange={() => {
+                                      if (!isLockedOut) setSelectedGoogleCustomerId(acc.customerId);
+                                    }}
+                                  />
+                                  <div className="text-truncate">
+                                    <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
+                                      {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
+                                    </div>
+                                    {acc.associatedClientName && (
+                                      <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
+                                        Linked to {acc.associatedClientName}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                                <span
+                                  className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
+                                  style={{ fontSize: '0.88rem' }}
+                                >
+                                  {acc.formattedCustomerId || acc.customerId}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
@@ -2320,7 +2377,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
             tabIndex="-1"
-            onClick={() => !associatingGoogleAccount && setPendingGoogleConfirm(null)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2484,7 +2540,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
             tabIndex="-1"
-            onClick={() => !disconnectingOAuth && setShowDisconnectOAuthConfirm(false)}
           >
             <div
               className="modal-dialog modal-dialog-centered"

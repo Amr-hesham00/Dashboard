@@ -201,7 +201,7 @@ public class GoogleAdsController : ControllerBase
                 GoogleOAuthErrorCodes.UnauthorizedClient or GoogleOAuthErrorCodes.UnauthorizedCustomerAccount =>
                     StatusCode(StatusCodes.Status403Forbidden, new { message = result.Message, errorCode = result.ErrorCode }),
 
-                GoogleOAuthErrorCodes.CustomerAlreadyLinked =>
+                GoogleOAuthErrorCodes.CustomerAlreadyLinked or GoogleOAuthErrorCodes.AccountAssociationImmutable =>
                     Conflict(new { message = result.Message, errorCode = result.ErrorCode }),
 
                 _ => BadRequest(new { message = result.Message, errorCode = result.ErrorCode })

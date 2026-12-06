@@ -24,8 +24,7 @@ public class PlatformRepo : GenericRepo<Platform>, IPlatformRepo
             .Include(p => p.Client)
             .FirstOrDefaultAsync(p =>
                 p.PlatformType == platformType &&
-                p.ExternalAccountId == externalAccountId &&
-                p.Status == PlatformStatus.Connected);
+                p.ExternalAccountId == externalAccountId);
     }
 
     public async Task<List<Platform>> GetByOAuthConnectionIdAsync(int oauthConnectionId)
