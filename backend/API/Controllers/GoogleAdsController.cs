@@ -42,7 +42,7 @@ public class GoogleAdsController : ControllerBase
         {
             return Conflict(new
             {
-                message = "User already has an active Google Ads connection. Reconnecting is not allowed.",
+                message = GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.AlreadyConnected),
                 errorCode = GoogleOAuthErrorCodes.AlreadyConnected,
                 alreadyConnected = true
             });
@@ -145,7 +145,9 @@ public class GoogleAdsController : ControllerBase
         {
             var errorPayload = new
             {
-                message = result.Message ?? "Failed to discover Google Ads accounts.",
+                message = result.Message ?? GoogleOAuthErrorCodes.GetUserMessage(
+                    result.ErrorCode,
+                    "Couldn't retrieve your Google Ads accounts. Please try again."),
                 errorCode = result.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed,
                 connected = result.Connected
             };
@@ -350,16 +352,8 @@ public class GoogleAdsController : ControllerBase
 
 
 
-    private static string GetErrorMessage(string? errorCode) => errorCode switch
-    {
-        GoogleOAuthErrorCodes.AlreadyConnected => "Your account is already connected to Google Ads. Reconnecting is not allowed.",
-        GoogleOAuthErrorCodes.AccessDenied => "Google Ads authorization was canceled or permission was declined.",
-        GoogleOAuthErrorCodes.MissingRefreshToken => "Google did not return a refresh token. Please try again and grant offline access.",
-        GoogleOAuthErrorCodes.InvalidGrant => "The authorization code was invalid, expired, or already used.",
-        GoogleOAuthErrorCodes.InvalidState => "Security verification failed (invalid or expired OAuth state). Please try again.",
-        GoogleOAuthErrorCodes.ScopeNotGranted => "Required Google Ads permissions were not granted during consent.",
-        GoogleOAuthErrorCodes.NotConfigured => "Google OAuth is not properly configured on the server.",
-        GoogleOAuthErrorCodes.RedirectUriMismatch => "OAuth redirect URI mismatch with Google Cloud Console configuration.",
-        _ => "Failed to complete Google Ads authorization. Please try again."
-    };
+    private static string GetErrorMessage(string? errorCode) =>
+        GoogleOAuthErrorCodes.GetUserMessage(
+            errorCode,
+            "Failed to complete Google Ads authorization. Please try again.");
 }

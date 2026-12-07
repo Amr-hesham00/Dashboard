@@ -121,9 +121,60 @@ public static class GoogleOAuthErrorCodes
         AdminPolicyEnforced, OrgInternal, DisallowedUserAgent, DeletedClient
     };
 
+    private static readonly Dictionary<string, string> UserMessages = new(StringComparer.Ordinal)
+    {
+        // Google-defined errors
+        [AccessDenied] = "You denied access to your Google account.",
+        [InvalidRequest] = "The Google authorization request was invalid. Please try again.",
+        [RedirectUriMismatch] = "Google authentication failed due to a redirect URL mismatch.",
+        [InvalidClient] = "Google authentication configuration is invalid.",
+        [InvalidGrant] = "Your Google authorization has expired. Please reconnect your account.",
+        [AdminPolicyEnforced] = "Your organization doesn't allow this app to access Google Ads.",
+        [OrgInternal] = "This app is only available to users within the configured organization.",
+        [DisallowedUserAgent] = "This browser isn't supported for Google sign-in. Please use a standard browser.",
+        [DeletedClient] = "The Google authentication app is no longer available.",
+
+        // Application-defined OAuth errors
+        [AlreadyConnected] = "Your Google account is already connected.",
+        [NotConnected] = "Google Ads isn't connected. Please connect your Google account first.",
+        [InvalidState] = "Your sign-in session expired. Please try connecting again.",
+        [ScopeNotGranted] = "Required Google Ads permissions were not granted.",
+        [MissingRefreshToken] = "Google didn't provide a refresh token. Please reconnect your account.",
+        [NotConfigured] = "Google Ads integration isn't configured correctly.",
+        [AuthorizationFailed] = "Your Google authorization is invalid or expired. Please reconnect your account.",
+
+        // Account discovery & selection errors
+        [DiscoveryFailed] = "Couldn't retrieve your Google Ads accounts. Please try again.",
+        [InvalidCustomerId] = "The Google Ads account ID is invalid.",
+        [UnauthorizedCustomerAccount] = "You don't have access to this Google Ads account.",
+        [ManagerAccountNotAllowed] = "Please select a Google Ads customer account, not a manager account.",
+        [ClientNotFound] = "The selected client could not be found.",
+        [UnauthorizedClient] = "You don't have permission to access this client.",
+        [CustomerAlreadyLinked] = "This Google Ads account is already connected to another client.",
+        [AccountAssociationImmutable] = "This client is permanently associated with another Google Ads account.",
+        [UnsupportedCustomerCurrency] = "This Google Ads account uses an unsupported currency.",
+
+        // Synchronization errors
+        [PlatformNotFound] = "Google Ads platform configuration was not found for this client.",
+        [PlatformNotConnected] = "Google Ads isn't connected.",
+        [SyncAlreadyInProgress] = "A Google Ads sync is already running.",
+        [SyncFailed] = "Google Ads synchronization failed. Please try again."
+    };
+
     /// <summary>Maps a provider error string to a known code; anything unrecognised becomes authorization_failed.</summary>
     public static string FromGoogle(string? error) =>
         error != null && GoogleErrors.Contains(error) ? error : AuthorizationFailed;
+
+    /// <summary>Returns a concise, user-friendly message for an error code without exposing technical details.</summary>
+    public static string GetUserMessage(string? errorCode, string? fallback = null)
+    {
+        if (!string.IsNullOrWhiteSpace(errorCode) && UserMessages.TryGetValue(errorCode, out var message))
+            return message;
+
+        return string.IsNullOrWhiteSpace(fallback)
+            ? "Something went wrong with Google Ads. Please try again."
+            : fallback;
+    }
 }
 
 /// <summary>

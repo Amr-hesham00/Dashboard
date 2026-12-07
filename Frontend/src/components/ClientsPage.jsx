@@ -128,10 +128,19 @@ export default function ClientsPage() {
   const [platformsState, setPlatformsState] = useState({});
   const [connectingPlatform, setConnectingPlatform] = useState('');
   const [syncingPlatform, setSyncingPlatform] = useState('');
-  const [toastMsg, setToastMsg] = useState('');
+  const [toasts, setToasts] = useState([]);
+  const toastIdRef = useRef(0);
+  const removeToast = (id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
+  const addToast = (message, type = 'success') => {
+    if (!message) return;
+    const id = ++toastIdRef.current;
+    setToasts((prev) => [...prev, { id, type, message }]);
+    setTimeout(() => removeToast(id), 7000);
+  };
   const [googleStatus, setGoogleStatus] = useState({ connected: false, linkedAccounts: [] });
   const [googleConnecting, setGoogleConnecting] = useState(false);
-  const [googleToast, setGoogleToast] = useState(null);
   const [showGoogleAccountsModal, setShowGoogleAccountsModal] = useState(false);
   const [googleAccountsLoading, setGoogleAccountsLoading] = useState(false);
   const [googleAccountsError, setGoogleAccountsError] = useState('');
@@ -140,6 +149,7 @@ export default function ClientsPage() {
   const [selectedGoogleClientId, setSelectedGoogleClientId] = useState('');
   const [associatingGoogleAccount, setAssociatingGoogleAccount] = useState(false);
   const [pendingGoogleConfirm, setPendingGoogleConfirm] = useState(null);
+  const [pendingDisconnectPlatform, setPendingDisconnectPlatform] = useState(null);
   const [showDisconnectOAuthConfirm, setShowDisconnectOAuthConfirm] = useState(false);
   const [disconnectingOAuth, setDisconnectingOAuth] = useState(false);
   const googleConnectAttemptRef = useRef(0);
@@ -158,6 +168,7 @@ export default function ClientsPage() {
 
   const closeConnectModal = () => {
     resetGoogleConnectingState();
+    setPendingDisconnectPlatform(null);
     setConnectClient(null);
   };
   const [activeDropdownClient, setActiveDropdownClient] = useState(null);
@@ -416,8 +427,7 @@ export default function ClientsPage() {
       await updateClientTargetsApi(targetClient.id, sanitizedTargets);
       invalidateClientsCache();
       setShowTargetModal(false);
-      setToastMsg(`Targets for ${targetClient.companyName} updated successfully!`);
-      setTimeout(() => setToastMsg(''), 3000);
+      addToast(`Targets for ${targetClient.companyName} updated successfully!`, 'success');
       await loadData();
     } catch (err) {
       setTargetError(err.message || 'Failed to save client target settings.');
@@ -548,10 +558,10 @@ export default function ClientsPage() {
 
     if (googleAuth === 'success') {
       setGoogleStatus((prev) => ({ ...prev, connected: true }));
-      setGoogleToast({
-        type: 'success',
-        message: callbackMessage || 'Google Ads authorized successfully! Select a Google Ads advertiser account to associate with your Client.',
-      });
+      addToast(
+        callbackMessage || 'Google Ads authorized successfully! Select a Google Ads advertiser account to associate with your Client.',
+        'success'
+      );
       window.history.replaceState({}, document.title, window.location.pathname);
       let pendingClientId = null;
       let pendingClientObj = null;
@@ -604,10 +614,10 @@ export default function ClientsPage() {
         disallowed_useragent: 'This browser environment is not supported by Google OAuth.',
         deleted_client: 'The Google OAuth client is no longer available.',
       };
-      setGoogleToast({
-        type: 'error',
-        message: callbackMessage || errorMap[errorCode] || 'Failed to complete Google Ads authorization. Please try again.',
-      });
+      addToast(
+        callbackMessage || errorMap[errorCode] || 'Failed to complete Google Ads authorization. Please try again.',
+        'error'
+      );
       window.history.replaceState({}, document.title, window.location.pathname);
     }
 
@@ -919,6 +929,12 @@ export default function ClientsPage() {
       if (assoc?.platformId && assoc?.clientId) {
         syncGoogleAdsPlatformApi(assoc.clientId, assoc.platformId).catch((e) => {
           console.warn('Initial Google Ads sync background error:', e);
+          if (!e?.inProgress) {
+            addToast(
+              e?.message || `Connected ${assoc?.clientName || pendingGoogleConfirm.clientName}, but initial Google Ads data sync failed.`,
+              'error'
+            );
+          }
         });
       }
       setPendingGoogleConfirm(null);
@@ -944,12 +960,11 @@ export default function ClientsPage() {
           },
         }));
       }
-      setGoogleToast({
-        type: 'success',
-        message:
-          result?.message ||
+      addToast(
+        result?.message ||
           `Google Ads account ${assoc?.formattedCustomerId || pendingGoogleConfirm.formattedCustomerId} associated with ${assoc?.clientName || pendingGoogleConfirm.clientName}!`,
-      });
+        'success'
+      );
     } catch (err) {
       setGoogleAccountsError(err.message || 'Failed to associate Google Ads account with the selected Client.');
       setPendingGoogleConfirm(null);
@@ -968,7 +983,6 @@ export default function ClientsPage() {
     googleRedirectingRef.current = false;
     setGoogleConnecting(true);
     setConnectingPlatform('google');
-    setGoogleToast(null);
     try {
       if (targetClient?.id) {
         try {
@@ -997,10 +1011,7 @@ export default function ClientsPage() {
         await openGoogleAccountsModal(targetClient);
         return;
       }
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to start Google Ads authorization. Please try again.',
-      });
+      addToast(err.message || 'Failed to start Google Ads authorization. Please try again.', 'error');
       setGoogleConnecting(false);
       setConnectingPlatform('');
     }
@@ -1008,7 +1019,6 @@ export default function ClientsPage() {
 
   const handleDisconnectGoogleOAuth = async () => {
     setDisconnectingOAuth(true);
-    setGoogleToast(null);
     try {
       await disconnectGoogleAdsApi();
       setGoogleStatus({ connected: false, linkedAccounts: [] });
@@ -1024,15 +1034,9 @@ export default function ClientsPage() {
           },
         }));
       }
-      setGoogleToast({
-        type: 'success',
-        message: 'Google account disconnected successfully. OAuth connection has been disabled.',
-      });
+      addToast('Google account disconnected successfully. OAuth connection has been disabled.', 'success');
     } catch (err) {
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to disconnect Google account.',
-      });
+      addToast(err.message || 'Failed to disconnect Google account.', 'error');
     } finally {
       setDisconnectingOAuth(false);
     }
@@ -1045,7 +1049,6 @@ export default function ClientsPage() {
 
     setGoogleConnecting(true);
     setConnectingPlatform('google');
-    setGoogleToast(null);
     try {
       await disconnectClientGoogleAdsApi(clientId);
       await loadData();
@@ -1064,15 +1067,12 @@ export default function ClientsPage() {
           accountName: prev.google?.accountName || '',
         },
       }));
-      setGoogleToast({
-        type: 'success',
-        message: `Google Ads account disconnected from ${targetClient.companyName}.`,
-      });
+      addToast(`Google Ads account disconnected from ${targetClient.companyName}.`, 'success');
     } catch (err) {
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to disconnect Google Ads account from client. Please try again.',
-      });
+      addToast(
+        err.message || 'Failed to disconnect Google Ads account from client. Please try again.',
+        'error'
+      );
     } finally {
       setGoogleConnecting(false);
       setConnectingPlatform('');
@@ -1093,6 +1093,20 @@ export default function ClientsPage() {
       } else {
         await handleConnectGoogleAds(connectClient);
       }
+    }
+  };
+
+  const confirmDisconnectPlatform = async () => {
+    if (!pendingDisconnectPlatform) return;
+    const { client, platformKey } = pendingDisconnectPlatform;
+    try {
+      if (platformKey === 'google') {
+        await handleDisconnectGoogleAds(client);
+      } else {
+        await toggleConnectPlatform(platformKey);
+      }
+    } finally {
+      setPendingDisconnectPlatform(null);
     }
   };
 
@@ -1314,14 +1328,6 @@ export default function ClientsPage() {
         )}
 
 
-
-        {/* Google OAuth Status Banner */}
-        {googleToast && (
-          <div className={`alert ${googleToast.type === 'success' ? 'alert-success' : 'alert-danger'} alert-dismissible fade show mb-4`} role="alert">
-            {googleToast.message}
-            <button type="button" className="btn-close" onClick={() => setGoogleToast(null)} aria-label="Close"></button>
-          </div>
-        )}
 
         {/* Search & Filter Controls */}
         <div className="card mb-4 border-0 shadow-sm rounded-3 mt-2 mt-lg-3">
@@ -2118,9 +2124,13 @@ export default function ClientsPage() {
                                   <button
                                     className="btn btn-outline-danger px-3 py-2 rounded-3"
                                     onClick={() =>
-                                      platform.key === 'google'
-                                        ? handleDisconnectGoogleAds(connectClient)
-                                        : toggleConnectPlatform(platform.key)
+                                      setPendingDisconnectPlatform({
+                                        client: connectClient,
+                                        platformKey: platform.key,
+                                        platformName: platform.name,
+                                        accountName: state.accountName,
+                                        accountId: state.accountId,
+                                      })
                                     }
                                     disabled={isConnecting}
                                   >
@@ -2236,6 +2246,7 @@ export default function ClientsPage() {
                     type="button"
                     className="btn-close"
                     onClick={() => !associatingGoogleAccount && setShowGoogleAccountsModal(false)}
+                    disabled={associatingGoogleAccount}
                     aria-label="Close"
                   ></button>
                 </div>
@@ -2277,9 +2288,7 @@ export default function ClientsPage() {
                         <div className="d-flex flex-column gap-2.5">
                           {lockedCustomerId && (
                             <div className="alert alert-info py-2 px-3 mb-1 rounded-3" style={{ fontSize: '0.88rem' }}>
-                              This client is permanently linked to Google Ads account{' '}
-                              <code className="fw-bold">{existingGooglePlat?.accountId || lockedCustomerId}</code>.
-                              Only the original account can be reconnected.
+                              Previously connected accounts cannot be changed to another one.
                             </div>
                           )}
                           {googleAccounts.map((acc) => {
@@ -2392,6 +2401,7 @@ export default function ClientsPage() {
                     type="button"
                     className="btn-close"
                     onClick={() => !associatingGoogleAccount && setPendingGoogleConfirm(null)}
+                    disabled={associatingGoogleAccount}
                     aria-label="Close"
                   ></button>
                 </div>
@@ -2533,6 +2543,74 @@ export default function ClientsPage() {
             </div>
           </div>
         )}
+
+        {/* ─── Disconnect Platform Confirmation Modal ───────────────── */}
+        {pendingDisconnectPlatform && (() => {
+          const isDisconnecting =
+            googleConnecting || connectingPlatform === pendingDisconnectPlatform.platformKey;
+
+          return (
+            <div
+              className="modal fade show d-block"
+              style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
+              tabIndex="-1"
+            >
+              <div
+                className="modal-dialog modal-dialog-centered"
+                style={{ maxWidth: 480 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+                  <div className="modal-header border-bottom p-4">
+                    <h5 className="modal-title fw-bold mb-0 text-danger d-flex align-items-center gap-2">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="12" y1="8" x2="12" y2="12" />
+                        <line x1="12" y1="16" x2="12.01" y2="16" />
+                      </svg>
+                      Disconnect {pendingDisconnectPlatform.platformName}
+                    </h5>
+                    <button
+                      type="button"
+                      className="btn-close"
+                      onClick={() => !isDisconnecting && setPendingDisconnectPlatform(null)}
+                      disabled={isDisconnecting}
+                      aria-label="Close"
+                    ></button>
+                  </div>
+                  <div className="modal-body p-4">
+                    <p className="text-body-emphasis mb-0">
+                      This platform will stop syncing data for this client until you reconnect it.
+                      <br />
+                      Are you sure?
+                    </p>
+                  </div>
+                  <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-light border px-3 py-2 rounded-3"
+                      onClick={() => setPendingDisconnectPlatform(null)}
+                      disabled={isDisconnecting}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger px-3 py-2 rounded-3 fw-semibold d-inline-flex align-items-center gap-2"
+                      onClick={confirmDisconnectPlatform}
+                      disabled={isDisconnecting}
+                    >
+                      {isDisconnecting && (
+                        <span className="spinner-border spinner-border-sm" role="status"></span>
+                      )}
+                      <span>{isDisconnecting ? 'Disconnecting...' : 'Disconnect'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* ─── Disconnect Google OAuth Confirmation Modal ────────────── */}
         {showDisconnectOAuthConfirm && (
@@ -2857,13 +2935,35 @@ export default function ClientsPage() {
           </div>
         )}
 
-        {/* Toast Notification */}
-        {toastMsg && (
-          <div className="position-fixed bottom-0 end-0 m-4" style={{ zIndex: 1090 }}>
-            <div className="alert alert-success d-flex align-items-center gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
-              <span>{toastMsg}</span>
-            </div>
+        {/* Toast Notifications */}
+        {toasts.length > 0 && (
+          <div
+            className="position-fixed bottom-0 end-0 m-4 d-flex flex-column gap-2"
+            style={{ zIndex: 1100, maxWidth: '420px' }}
+          >
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                className={`alert ${toast.type === 'error' ? 'alert-danger' : 'alert-success'} d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
+                role="alert"
+              >
+                <div className="d-flex align-items-center gap-2">
+                  {toast.type === 'error' ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+                  ) : (
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><polyline points="20 6 9 17 4 12" /></svg>
+                  )}
+                  <span>{toast.message}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close flex-shrink-0"
+                  style={{ fontSize: '0.65rem' }}
+                  onClick={() => removeToast(toast.id)}
+                  aria-label="Close"
+                ></button>
+              </div>
+            ))}
           </div>
         )}
       </div>

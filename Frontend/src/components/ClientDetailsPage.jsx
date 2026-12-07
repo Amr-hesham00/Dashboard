@@ -563,6 +563,14 @@ export default function ClientDetailsPage() {
   const dateRange = periodConfig.label;
   const [refreshing, setRefreshing] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [toastType, setToastType] = useState('success');
+  const toastTimerRef = useRef(null);
+  const showToast = (message, type = 'success', duration = 3500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastType(type);
+    setToastMsg(message);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), duration);
+  };
 
   // ─── Spend vs Revenue Chart Selectable Metrics State ──────────────
   const [selectedMetrics, setSelectedMetrics] = useState(['spend', 'revenue']);
@@ -1171,17 +1179,15 @@ export default function ClientDetailsPage() {
         return updated;
       });
       const platformLabel = TABS.find((t) => t.key === platformKey)?.label || platformKey;
-      setToastMsg(`${platformLabel} data refreshed successfully!`);
-      setTimeout(() => setToastMsg(''), 3000);
+      showToast(`${platformLabel} data refreshed successfully!`, 'success', 3000);
     } catch (err) {
-      if (err?.inProgress || err?.errorCode === 'sync_already_in_progress') {
-        setToastMsg('Synchronization is already in progress for this platform.');
+      if (err?.inProgress || err?.errorCode === 'sync_in_progress') {
+        showToast('A Google Ads sync is already running.', 'warning');
       } else if (err?.partiallySucceeded) {
-        setToastMsg(`${platformKey} sync partially succeeded; retry to finish remaining dates.`);
+        showToast(`${platformKey} sync partially succeeded; retry to finish remaining dates.`, 'warning');
       } else {
-        setToastMsg(`Failed to refresh ${platformKey} data.`);
+        showToast(err?.message || `Failed to refresh ${platformKey} data.`, 'error', 5000);
       }
-      setTimeout(() => setToastMsg(''), 3500);
     } finally {
       setPlatformRefreshing((prev) => ({ ...prev, [platformKey]: false }));
     }
@@ -2142,8 +2148,7 @@ export default function ClientDetailsPage() {
       tabDataCacheRef.current = {};
       invalidateClientsCache();
 
-      setToastMsg(`Reporting currency changed to ${currName} (${getCurrencySymbol(currName).trim()})`);
-      setTimeout(() => setToastMsg(''), 3500);
+      showToast(`Reporting currency changed to ${currName} (${getCurrencySymbol(currName).trim()})`, 'success');
 
       await loadSharedClientInfo(id);
       if (activeTab === 'overview') {
@@ -2153,8 +2158,7 @@ export default function ClientDetailsPage() {
       }
     } catch (err) {
       console.error('Failed to change reporting currency:', err);
-      setToastMsg(err.message || 'Failed to change reporting currency.');
-      setTimeout(() => setToastMsg(''), 3500);
+      showToast(err.message || 'Failed to change reporting currency.', 'error');
     } finally {
       setUpdatingCurrency(false);
     }
@@ -2186,10 +2190,9 @@ export default function ClientDetailsPage() {
       } else if (['meta', 'google', 'snapchat', 'tiktok'].includes(activeTab)) {
         await loadPlatformData(activeTab, true);
       }
-      setToastMsg('Data refreshed successfully!');
-      setTimeout(() => setToastMsg(''), 3000);
+      showToast('Data refreshed successfully!', 'success', 3000);
     } catch {
-      setToastMsg('Failed to refresh data.');
+      showToast('Failed to refresh data.', 'error');
     } finally {
       setRefreshing(false);
     }
@@ -2508,8 +2511,8 @@ export default function ClientDetailsPage() {
                         key={curr}
                         type="button"
                         className={`dropdown-item px-3 py-2 rounded-2 d-flex align-items-center justify-content-between my-0.5 ${isSelected
-                            ? 'bg-primary text-white fw-bold shadow-xs'
-                            : 'text-body-emphasis fw-semibold'
+                          ? 'bg-primary text-white fw-bold shadow-xs'
+                          : 'text-body-emphasis fw-semibold'
                           }`}
                         style={{ fontSize: '0.88rem' }}
                         onClick={() => handleReportingCurrencyChange(curr)}
@@ -4197,9 +4200,32 @@ export default function ClientDetailsPage() {
 
       {/* ─── Toast Notification ─────────────────────────────────── */}
       {toastMsg && (
-        <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090 }}>
-          <div className="alert alert-success d-flex align-items-center gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small">
-            <IconCheck /> {toastMsg}
+        <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090, maxWidth: '420px' }}>
+          <div
+            className={`alert ${
+              toastType === 'error'
+                ? 'alert-danger'
+                : toastType === 'warning'
+                  ? 'alert-warning'
+                  : 'alert-success'
+            } d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
+            role="alert"
+          >
+            <div className="d-flex align-items-center gap-2">
+              {toastType === 'error' || toastType === 'warning' ? (
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+              ) : (
+                <IconCheck />
+              )}
+              <span>{toastMsg}</span>
+            </div>
+            <button
+              type="button"
+              className="btn-close flex-shrink-0"
+              style={{ fontSize: '0.65rem' }}
+              onClick={() => setToastMsg('')}
+              aria-label="Close"
+            ></button>
           </div>
         </div>
       )}

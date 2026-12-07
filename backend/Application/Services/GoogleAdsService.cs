@@ -174,14 +174,16 @@ public class GoogleAdsService : IGoogleAdsService
         var credentials = await _googleOAuthService.GetValidCredentialsAsync(userId, cancellationToken);
         if (!credentials.Success || string.IsNullOrEmpty(credentials.RefreshToken))
         {
+            var errCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.NotConnected;
+            _logger.LogWarning(
+                "Google Ads account discovery failed for user {UserId} due to credential error {ErrorCode}.",
+                userId, errCode);
             return new GoogleAdsDiscoveryResultDto
             {
                 Success = false,
-                Connected = credentials.ErrorCode != GoogleOAuthErrorCodes.NotConnected,
-                ErrorCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.NotConnected,
-                Message = credentials.ErrorCode == GoogleOAuthErrorCodes.NotConnected
-                    ? "No active Google account connection found. Please connect your Google account first."
-                    : "Google account authorization is invalid or expired. Please reconnect your Google account."
+                Connected = errCode != GoogleOAuthErrorCodes.NotConnected,
+                ErrorCode = errCode,
+                Message = GoogleOAuthErrorCodes.GetUserMessage(errCode)
             };
         }
 
@@ -196,14 +198,13 @@ public class GoogleAdsService : IGoogleAdsService
         }
         catch (Exception ex) when (ex is GoogleAdsException or RpcException or InvalidOperationException)
         {
-            _logger.LogWarning("Failed to list accessible Google Ads customers for user {UserId}: {ExceptionType}.",
-                userId, ex.GetType().Name);
+            _logger.LogWarning(ex, "Failed to list accessible Google Ads customers for user {UserId}.", userId);
             return new GoogleAdsDiscoveryResultDto
             {
                 Success = false,
                 Connected = true,
                 ErrorCode = GoogleOAuthErrorCodes.DiscoveryFailed,
-                Message = "Failed to retrieve accessible Google Ads customer accounts from Google Ads API."
+                Message = GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.DiscoveryFailed)
             };
         }
 
@@ -297,7 +298,7 @@ public class GoogleAdsService : IGoogleAdsService
         {
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.InvalidCustomerId,
-                "A valid numeric Google Ads Customer ID is required.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.InvalidCustomerId));
         }
 
         // 2. Validate client ownership / authorization
@@ -306,7 +307,7 @@ public class GoogleAdsService : IGoogleAdsService
         {
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.ClientNotFound,
-                $"Dashboard Client with ID '{request.ClientId}' was not found.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.ClientNotFound));
         }
 
         if (!string.Equals(client.ManagerId, userId, StringComparison.Ordinal))
@@ -316,7 +317,7 @@ public class GoogleAdsService : IGoogleAdsService
                 userId, client.Id, client.ManagerId);
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.UnauthorizedClient,
-                "You do not have permission to associate a Google Ads account with this Dashboard Client.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnauthorizedClient));
         }
 
         // 3. Enforce permanent one-to-one association between Client and its original Google Ads account
@@ -331,7 +332,7 @@ public class GoogleAdsService : IGoogleAdsService
 
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.AccountAssociationImmutable,
-                $"Client '{client.CompanyName}' is permanently associated with Google Ads account '{FormatCustomerId(originalCustomerId)}' and cannot be linked to a different account ('{FormatCustomerId(normalizedCustomerId)}').");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.AccountAssociationImmutable));
         }
 
         // 4. Ensure user has an active Google Ads connection
@@ -340,16 +341,17 @@ public class GoogleAdsService : IGoogleAdsService
         {
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.NotConnected,
-                "No active Google Ads connection found for your user account. Please connect Google Ads first.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.NotConnected));
         }
 
         // 4. Validate account accessibility via discovery
         var discovery = await DiscoverAccessibleAccountsAsync(userId, cancellationToken);
         if (!discovery.Success)
         {
+            var errCode = discovery.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed;
             return SelectGoogleAdsAccountResultDto.Fail(
-                discovery.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed,
-                discovery.Message ?? "Could not validate Google Ads account access.");
+                errCode,
+                discovery.Message ?? GoogleOAuthErrorCodes.GetUserMessage(errCode));
         }
 
         var matchedAccount = discovery.Accounts
@@ -362,7 +364,7 @@ public class GoogleAdsService : IGoogleAdsService
                 userId, normalizedCustomerId, client.Id);
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.UnauthorizedCustomerAccount,
-                $"Google Ads account '{FormatCustomerId(normalizedCustomerId)}' is not an accessible advertiser account for your Google Ads connection.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnauthorizedCustomerAccount));
         }
 
         // 5. Prevent linking the same account to multiple clients
@@ -372,10 +374,12 @@ public class GoogleAdsService : IGoogleAdsService
 
         if (existingByAccountId is not null && existingByAccountId.ClientId != client.Id)
         {
-            var otherClientName = existingByAccountId.Client?.CompanyName ?? $"Client #{existingByAccountId.ClientId}";
+            _logger.LogWarning(
+                "User {UserId} attempted to link Google Ads Customer ID {CustomerId} to Client {ClientId}, but it is already linked to Client {OtherClientId}.",
+                userId, normalizedCustomerId, client.Id, existingByAccountId.ClientId);
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.CustomerAlreadyLinked,
-                $"Google Ads account '{matchedAccount.FormattedCustomerId}' is already associated with '{otherClientName}'.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.CustomerAlreadyLinked));
         }
 
         // 6. Validate currency is supported by our system
@@ -389,7 +393,7 @@ public class GoogleAdsService : IGoogleAdsService
 
             return SelectGoogleAdsAccountResultDto.Fail(
                 GoogleOAuthErrorCodes.UnsupportedCustomerCurrency,
-                $"Google Ads account '{matchedAccount.FormattedCustomerId}' has an unsupported currency '{matchedAccount.CurrencyCode}'.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnsupportedCustomerCurrency));
         }
 
         // 7. Persist association on the Client's Platform record (preserving LastSyncedAt & LastBackfillAt on reconnection)
@@ -476,7 +480,7 @@ public class GoogleAdsService : IGoogleAdsService
             return DisconnectGoogleAdsClientResultDto.Fail(
                 clientId,
                 GoogleOAuthErrorCodes.ClientNotFound,
-                $"Dashboard Client with ID '{clientId}' was not found.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.ClientNotFound));
         }
 
         if (!string.Equals(client.ManagerId, userId, StringComparison.Ordinal))
@@ -487,7 +491,7 @@ public class GoogleAdsService : IGoogleAdsService
             return DisconnectGoogleAdsClientResultDto.Fail(
                 clientId,
                 GoogleOAuthErrorCodes.UnauthorizedClient,
-                "You do not have permission to modify this Dashboard Client's platform connections.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnauthorizedClient));
         }
 
         var platform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, PlatformType.GoogleAds);
@@ -551,17 +555,20 @@ public class GoogleAdsService : IGoogleAdsService
                 clientId,
                 PlatformType.GoogleAds,
                 GoogleOAuthErrorCodes.PlatformNotFound,
-                $"Platform with ID '{platformId}' was not found.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotFound));
         }
 
         if (clientId > 0 && platform.ClientId != clientId)
         {
+            _logger.LogWarning(
+                "Platform {PlatformId} does not belong to Client {ClientId} (belongs to Client {OwnerClientId}).",
+                platformId, clientId, platform.ClientId);
             return PlatformSyncResultDto.Fail(
                 platformId,
                 clientId,
                 PlatformType.GoogleAds,
                 GoogleOAuthErrorCodes.UnauthorizedClient,
-                $"Platform with ID '{platformId}' does not belong to Client '{clientId}'.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnauthorizedClient));
         }
 
         if (platform.PlatformType != PlatformType.GoogleAds)
@@ -571,7 +578,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.ClientId,
                 platform.PlatformType,
                 GoogleOAuthErrorCodes.PlatformNotConnected,
-                "Only Google Ads platform synchronization is supported.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotConnected));
         }
 
         if (platform.Status != PlatformStatus.Connected)
@@ -581,7 +588,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.ClientId,
                 platform.PlatformType,
                 GoogleOAuthErrorCodes.PlatformNotConnected,
-                $"Google Ads platform for Client '{platform.ClientId}' is not connected.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotConnected));
         }
 
         var customerId = NormalizeCustomerId(platform.ExternalAccountId);
@@ -590,7 +597,7 @@ public class GoogleAdsService : IGoogleAdsService
             return await MarkPlatformSyncFailedAsync(
                 platform,
                 GoogleOAuthErrorCodes.InvalidCustomerId,
-                "Platform does not have a valid Google Ads Customer ID.");
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.InvalidCustomerId));
         }
 
         // 2. Atomic cross-instance concurrency protection via LastSyncStatus + lease expiration + ownership token
@@ -608,7 +615,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.ClientId,
                 platform.PlatformType,
                 GoogleOAuthErrorCodes.SyncAlreadyInProgress,
-                "Synchronization is already in progress for this Google Ads platform.",
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.SyncAlreadyInProgress),
                 skippedBecauseRunning: true);
         }
 
@@ -634,9 +641,9 @@ public class GoogleAdsService : IGoogleAdsService
             if (string.IsNullOrWhiteSpace(userId))
             {
                 return await MarkPlatformSyncFailedAsync(
-                     platform,
+                    platform,
                     GoogleOAuthErrorCodes.NotConnected,
-                    "No OAuth user is associated with this Google Ads platform.",
+                    GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.NotConnected),
                     lockToken: lockToken);
             }
 
@@ -644,10 +651,13 @@ public class GoogleAdsService : IGoogleAdsService
             if (!credentials.Success || string.IsNullOrEmpty(credentials.RefreshToken))
             {
                 var errCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.AuthorizationFailed;
+                _logger.LogWarning(
+                    "Google Ads sync failed for Platform {PlatformId} (Client {ClientId}) due to credential error {ErrorCode}.",
+                    platform.Id, platform.ClientId, errCode);
                 return await MarkPlatformSyncFailedAsync(
                     platform,
                     errCode,
-                    "Google Ads OAuth credentials are invalid, expired, or revoked.",
+                    GoogleOAuthErrorCodes.GetUserMessage(errCode),
                     lockToken: lockToken);
             }
 
@@ -699,10 +709,14 @@ public class GoogleAdsService : IGoogleAdsService
             catch (Exception ex) when (ex is GoogleAdsException or RpcException or InvalidOperationException or HttpRequestException)
             {
                 var errorCode = ClassifyGoogleAdsException(ex);
+                _logger.LogWarning(
+                    ex,
+                    "Failed to retrieve Google Ads account metadata for Platform {PlatformId} (Client {ClientId}, CustomerId {CustomerId}, ErrorCode {ErrorCode}).",
+                    platform.Id, platform.ClientId, customerId, errorCode);
                 return await MarkPlatformSyncFailedAsync(
                     platform,
                     errorCode,
-                    $"Failed to retrieve Google Ads account data ({errorCode}).",
+                    GoogleOAuthErrorCodes.GetUserMessage(errorCode),
                     lockToken: lockToken);
             }
 
@@ -843,10 +857,14 @@ public class GoogleAdsService : IGoogleAdsService
                 catch (Exception ex) when (ex is GoogleAdsException or RpcException or InvalidOperationException or HttpRequestException)
                 {
                     var errorCode = ClassifyGoogleAdsException(ex);
+                    _logger.LogWarning(
+                        ex,
+                        "Failed to retrieve Google Ads daily metrics for Platform {PlatformId} (Client {ClientId}, Range {ChunkStart}..{ChunkEnd}, ErrorCode {ErrorCode}).",
+                        platform.Id, platform.ClientId, chunkStart, chunkEnd, errorCode);
                     return await MarkPlatformSyncFailedAsync(
                         platform,
                         errorCode,
-                        $"Failed to retrieve Google Ads daily metrics for {chunkStart:yyyy-MM-dd}..{chunkEnd:yyyy-MM-dd} ({errorCode}).",
+                        GoogleOAuthErrorCodes.GetUserMessage(errorCode),
                         hasPersistedChunks,
                         lockToken);
                 }
@@ -1001,7 +1019,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.ClientId,
                 platform.PlatformType,
                 GoogleOAuthErrorCodes.SyncAlreadyInProgress,
-                "Synchronization lock expired and was acquired by another process.",
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.SyncAlreadyInProgress),
                 skippedBecauseRunning: true);
         }
         catch (OperationCanceledException)
@@ -1014,7 +1032,7 @@ public class GoogleAdsService : IGoogleAdsService
             await MarkPlatformSyncFailedAsync(
                 platform,
                 GoogleOAuthErrorCodes.SyncFailed,
-                "Synchronization was cancelled.",
+                "Google Ads synchronization was cancelled.",
                 hasPersistedChunks,
                 lockToken);
 
@@ -1031,7 +1049,7 @@ public class GoogleAdsService : IGoogleAdsService
             return await MarkPlatformSyncFailedAsync(
                 platform,
                 GoogleOAuthErrorCodes.SyncFailed,
-                $"Unexpected error during Google Ads synchronization: {ex.Message}",
+                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.SyncFailed),
                 hasPersistedChunks,
                 lockToken);
         }

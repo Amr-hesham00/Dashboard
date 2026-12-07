@@ -144,7 +144,7 @@ export async function syncGoogleAdsPlatformApi(clientId, platformId) {
     error.errorCode = data.errorCode;
     error.syncStatus = data.syncStatus;
     error.partiallySucceeded = data.syncStatus === 'PartiallySucceeded';
-    error.inProgress = response.status === 409 || data.errorCode === 'sync_already_in_progress';
+    error.inProgress = response.status === 409 || data.errorCode === 'sync_in_progress';
     throw error;
   }
 
