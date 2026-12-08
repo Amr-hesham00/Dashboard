@@ -181,6 +181,25 @@ public sealed class GoogleAdsPhase4SyncReliabilityTests : IAsyncLifetime
             RecordedAdMetricQueries.Add((startDate, endDate));
             return await QueryDailyMetricsFunc(customerId, startDate, endDate);
         }
+
+        protected override Task<IReadOnlyList<string>> ListAccessibleCustomerResourceNamesAsync(
+            string refreshToken, string? accessToken, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<string>>(new[] { "customers/5555555555" });
+
+        protected override Task<IReadOnlyList<GoogleAdsCustomerAccountDto>> QueryDirectAdvertiserAccountsAsync(
+            string refreshToken, string? accessToken, string rootCustomerId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<GoogleAdsCustomerAccountDto>>(new[]
+            {
+                new GoogleAdsCustomerAccountDto
+                {
+                    CustomerId = rootCustomerId,
+                    FormattedCustomerId = GoogleAdsService.FormatCustomerId(rootCustomerId),
+                    DescriptiveName = $"Account {rootCustomerId}",
+                    CurrencyCode = "SAR",
+                    IsManager = false,
+                    Level = 0
+                }
+            });
     }
 
     private static HttpMessageHandler CreateTokenHandler()
@@ -530,5 +549,76 @@ public sealed class GoogleAdsPhase4SyncReliabilityTests : IAsyncLifetime
         Assert.Equal(_timeProvider.GetUtcNow(), dbPlatform.LastSyncedAt);
         Assert.Equal(recentBackfill, dbPlatform.LastBackfillAt); // Backfill was not due so LastBackfillAt stayed unchanged
         Assert.Null(dbPlatform.LastCompletedChunkEndDate);
+    }
+
+    [Fact]
+    public async Task DisconnectAndReconnectAfterPartialInitialSync_PreservesCheckpointAndResumesWithoutRefetching()
+    {
+        // Arrange: New platform with no prior LastSyncedAt (initial 6-month import)
+        var (client, platform) = await SeedPlatformAsync("5555555555", "Partial Initial Disconnect Client");
+        var accountToday = GoogleAdsService.GetAccountReportingDate(_timeProvider.GetUtcNow(), "Asia/Riyadh");
+        var initialStart = GoogleAdsService.GetInitialSyncStartDate(accountToday);
+        var allChunks = GoogleAdsService.BuildDateChunks(initialStart, accountToday);
+        Assert.True(allChunks.Count > 3);
+
+        // Act 1: Partial initial sync fails on chunk 3 (after chunks 1 and 2 commit)
+        var (db1, uow1, service1) = CreateRelationalScope();
+        await using (db1)
+        using (uow1)
+        {
+            int callCount = 0;
+            var defaultQuery = service1.QueryDailyMetricsFunc;
+            service1.QueryDailyMetricsFunc = (cid, start, end) =>
+            {
+                callCount++;
+                if (callCount == 3)
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Simulated mid-initial-sync failure"));
+                return defaultQuery(cid, start, end);
+            };
+
+            var partialResult = await service1.SynchronizePlatformAsync(client.Id, platform.Id);
+            Assert.False(partialResult.Success);
+            Assert.Equal(SyncStatus.PartiallySucceeded.ToString(), partialResult.SyncStatus);
+            Assert.Equal(3, service1.RecordedAdMetricQueries.Count);
+        }
+
+        // Act 2: Disconnect client Google Ads association, then reconnect the same account
+        var (db2, uow2, service2) = CreateRelationalScope();
+        await using (db2)
+        using (uow2)
+        {
+            var disconnectResult = await service2.DisconnectClientAccountAsync(ManagerUserId, client.Id);
+            Assert.True(disconnectResult.Success);
+
+            await using (var midDb = CreateDbContext())
+            {
+                var disconnectedPlatform = await midDb.platform.AsNoTracking().SingleAsync(p => p.Id == platform.Id);
+                Assert.Equal(PlatformStatus.NotConnected, disconnectedPlatform.Status);
+                Assert.Null(disconnectedPlatform.LastSyncedAt);
+                Assert.Equal(allChunks[1].EndDate, disconnectedPlatform.LastCompletedChunkEndDate);
+            }
+
+            var reconnectResult = await service2.AssociateAccountWithClientAsync(
+                ManagerUserId,
+                new SelectGoogleAdsAccountRequestDto { ClientId = client.Id, CustomerId = "5555555555" });
+            Assert.True(reconnectResult.Success);
+        }
+
+        // Act 3: Resume sync after reconnect — must skip chunks 1 & 2 and only fetch chunk 3..end
+        var (db3, uow3, service3) = CreateRelationalScope();
+        await using (db3)
+        using (uow3)
+        {
+            var resumeResult = await service3.SynchronizePlatformAsync(client.Id, platform.Id);
+            Assert.True(resumeResult.Success);
+            Assert.Equal(SyncStatus.Succeeded.ToString(), resumeResult.SyncStatus);
+            Assert.Equal(allChunks.Skip(2).ToList(), service3.RecordedAdMetricQueries);
+        }
+
+        await using var verifyDb = CreateDbContext();
+        var finalPlatform = await verifyDb.platform.AsNoTracking().SingleAsync(p => p.Id == platform.Id);
+        Assert.Equal(SyncStatus.Succeeded, finalPlatform.LastSyncStatus);
+        Assert.Equal(_timeProvider.GetUtcNow(), finalPlatform.LastSyncedAt);
+        Assert.Null(finalPlatform.LastCompletedChunkEndDate);
     }
 }

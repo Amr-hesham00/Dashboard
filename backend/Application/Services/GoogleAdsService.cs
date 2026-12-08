@@ -34,10 +34,13 @@ public class GoogleAdsService : IGoogleAdsService
             customer_client.descriptive_name,
             customer_client.manager,
             customer_client.level,
-            customer_client.currency_code
+            customer_client.currency_code,
+            customer_client.status
         FROM customer_client
         WHERE customer_client.level <= 1
-          AND customer_client.manager = FALSE";
+          AND customer_client.manager = FALSE
+          AND customer_client.status = 'ENABLED'
+          AND customer_client.hidden = FALSE";
 
     private const string AccountDetailsQuery = @"
         SELECT
@@ -498,12 +501,9 @@ public class GoogleAdsService : IGoogleAdsService
         if (platform is not null)
         {
             // Preserve ExternalAccountId, AccountName, ManagerAccountId, LastSyncedAt, LastBackfillAt,
-            // and all synchronized database records so the 1-to-1 association survives disconnection and resumes cleanly
+            // chunk progress, and all synchronized database records so the 1-to-1 association survives disconnection and resumes cleanly
             platform.Status = PlatformStatus.NotConnected;
             platform.OAuthConnectionId = null;
-            platform.SyncRangeStartDate = null;
-            platform.SyncRangeEndDate = null;
-            platform.LastCompletedChunkEndDate = null;
             _unitOfWork.Platform.Update(platform);
             await _unitOfWork.Complete();
         }
@@ -1623,8 +1623,14 @@ public class GoogleAdsService : IGoogleAdsService
         foreach (var row in response)
         {
             var cc = row.CustomerClient;
-            if (cc is null || cc.Manager || cc.Level > 1)
+            if (cc is null ||
+                cc.Manager ||
+                cc.Level > 1 ||
+                cc.Hidden ||
+                cc.Status != CustomerStatusEnum.Types.CustomerStatus.Enabled)
+            {
                 continue;
+            }
 
             var cid = cc.Id > 0
                 ? cc.Id.ToString(CultureInfo.InvariantCulture)
