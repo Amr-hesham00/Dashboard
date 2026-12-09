@@ -53,6 +53,8 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
         builder.Property(p => p.LastCompletedChunkEndDate)
                .HasColumnType("date");
 
+        builder.Property(p => p.UnrecoveredSyncGapsJson);
+
         builder.HasIndex(p => new { p.PlatformType, p.ExternalAccountId });
 
         // Clients has many Platforms

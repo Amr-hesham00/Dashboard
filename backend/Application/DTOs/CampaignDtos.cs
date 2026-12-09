@@ -41,6 +41,7 @@ public class PlatformPageDTO : PageDTO
 {
     public Currency Currency { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
 
     // camps table
     public IEnumerable<CampsTable> CampRow { get; set; }

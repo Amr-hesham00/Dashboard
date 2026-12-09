@@ -24,6 +24,7 @@ public class Platform
     public DateOnly? SyncRangeStartDate { get; set; }
     public DateOnly? SyncRangeEndDate { get; set; }
     public DateOnly? LastCompletedChunkEndDate { get; set; }
+    public string? UnrecoveredSyncGapsJson { get; set; }
 
     public int? OAuthConnectionId { get; set; }
     public OAuthConnection? OAuthConnection { get; set; }

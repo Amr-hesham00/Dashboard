@@ -98,6 +98,7 @@ public class PlatformService : IPlatformService
             LastBackfillAt = platform.LastBackfillAt,
             LastSyncStatus = platform.LastSyncStatus?.ToString(),
             LastSyncError = platform.LastSyncError,
+            UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson),
             CampaignsCount = pCampaigns.Count
         };
     }

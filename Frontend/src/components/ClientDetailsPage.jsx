@@ -4202,13 +4202,12 @@ export default function ClientDetailsPage() {
       {toastMsg && (
         <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090, maxWidth: '420px' }}>
           <div
-            className={`alert ${
-              toastType === 'error'
+            className={`alert ${toastType === 'error'
                 ? 'alert-danger'
                 : toastType === 'warning'
                   ? 'alert-warning'
                   : 'alert-success'
-            } d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
+              } d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
             role="alert"
           >
             <div className="d-flex align-items-center gap-2">

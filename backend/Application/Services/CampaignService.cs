@@ -358,7 +358,8 @@ public class CampaignService : ICampaignService
                         AccountName = p.AccountName,
                         ManagerAccountId = p.ManagerAccountId,
                         OAuthConnectionId = p.OAuthConnectionId,
-                        LastSyncedAt = p.LastSyncedAt
+                        LastSyncedAt = p.LastSyncedAt,
+                        UnrecoveredGaps = SyncGapHelper.ParseGaps(p.UnrecoveredSyncGapsJson)
                     };
                 }).ToList()
             },
@@ -377,6 +378,8 @@ public class CampaignService : ICampaignService
 
         var platformCurrency = platform?.Currency ?? campaignList.FirstOrDefault(c => c.Platform != null)?.Platform.Currency ?? Currency.USD;
         var lastSyncedAt = platform?.LastSyncedAt ?? campaignList.FirstOrDefault(c => c.Platform != null)?.Platform.LastSyncedAt;
+        var unrecoveredGapsJson = platform?.UnrecoveredSyncGapsJson ?? campaignList.FirstOrDefault(c => c.Platform != null)?.Platform.UnrecoveredSyncGapsJson;
+        var unrecoveredGaps = SyncGapHelper.ParseGaps(unrecoveredGapsJson);
 
         int totalImpressions = 0;
         int totalClicks = 0;
@@ -434,6 +437,7 @@ public class CampaignService : ICampaignService
         {
             Currency = platformCurrency,
             LastSyncedAt = lastSyncedAt,
+            UnrecoveredGaps = unrecoveredGaps,
             Impressions = totalImpressions,
             Clicks = totalClicks,
             Conversions = totalConversions,

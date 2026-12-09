@@ -80,7 +80,8 @@ public class ClientService : IClientService
                     AccountName = platform.AccountName,
                     ManagerAccountId = platform.ManagerAccountId,
                     OAuthConnectionId = platform.OAuthConnectionId,
-                    LastSyncedAt = platform.LastSyncedAt
+                    LastSyncedAt = platform.LastSyncedAt,
+                    UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson)
                 });
 
                 if (platform.Campaigns != null)
@@ -382,7 +383,8 @@ public class ClientService : IClientService
                         AccountName = platform.AccountName,
                         ManagerAccountId = platform.ManagerAccountId,
                         OAuthConnectionId = platform.OAuthConnectionId,
-                        LastSyncedAt = platform.LastSyncedAt
+                        LastSyncedAt = platform.LastSyncedAt,
+                        UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson)
                     });
 
                     if (platform.Campaigns != null)

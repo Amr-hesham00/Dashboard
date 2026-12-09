@@ -22,6 +22,7 @@ namespace Dashboard.Application.Services;
 public class GoogleAdsService : IGoogleAdsService
 {
     public const int InitialImportMonths = 6;
+    public const int AutoRecoveryLimitDays = 90;
     public const int BackfillWindowDays = 30;
     public const int BackfillIntervalDays = 7;
     public const int MaxDateChunkDays = 7;
@@ -720,7 +721,8 @@ public class GoogleAdsService : IGoogleAdsService
                     lockToken: lockToken);
             }
 
-            // 5. Calculate date range using the Google Ads account's timezone and consistent inclusive boundaries
+            // 5. Calculate date range using the Google Ads account's timezone, consistent inclusive boundaries,
+            //    and the 90-day automatic recovery limit (recording older missing periods as unrecovered gaps).
             var now = _timeProvider.GetUtcNow();
             var effectiveTimeZone = !string.IsNullOrWhiteSpace(accountDetails?.TimeZone)
                 ? accountDetails.TimeZone
@@ -732,26 +734,18 @@ public class GoogleAdsService : IGoogleAdsService
                                  !platform.LastBackfillAt.HasValue ||
                                  (now - platform.LastBackfillAt.Value) >= TimeSpan.FromDays(BackfillIntervalDays);
 
-            DateOnly startDate;
-            if (isInitialImport)
-            {
-                startDate = GetInitialSyncStartDate(accountToday);
-            }
-            else if (isBackfillDue)
-            {
-                var lastSyncDate = GetAccountReportingDate(platform.LastSyncedAt!.Value, effectiveTimeZone, _logger);
-                var backfillStart = accountToday.AddDays(-(BackfillWindowDays - 1));
+            DateOnly? lastSyncDate = platform.LastSyncedAt.HasValue
+                ? GetAccountReportingDate(platform.LastSyncedAt.Value, effectiveTimeZone, _logger)
+                : null;
 
-                startDate = lastSyncDate < backfillStart ? lastSyncDate : backfillStart;
+            var windowPlan = CalculateSyncWindowPlan(
+                accountToday,
+                lastSyncDate,
+                isBackfillDue,
+                platform.SyncRangeStartDate,
+                platform.LastCompletedChunkEndDate);
 
-                if (startDate > accountToday)
-                    startDate = accountToday;
-            }
-            else
-            {
-                startDate = GetAccountReportingDate(platform.LastSyncedAt!.Value, effectiveTimeZone, _logger);
-                if (startDate > accountToday) startDate = accountToday;
-            }
+            DateOnly startDate = windowPlan.StartDate;
 
             // 6 & 7. Split reporting date range into consecutive 7-day chunks, fetching and persisting each chunk
             // sequentially in its own transaction with durable progress tracking for retry safety.
@@ -760,23 +754,14 @@ public class GoogleAdsService : IGoogleAdsService
             bool hasPMaxCampaigns = campaignRecords.Any(c => c.IsPerformanceMax);
 
             DateOnly? completedThrough = null;
-            DateOnly effectiveRangeStart = startDate;
-            bool hasValidCheckpoint =
-                platform.SyncRangeStartDate.HasValue &&
-                platform.LastCompletedChunkEndDate.HasValue &&
-                platform.SyncRangeStartDate.Value <= startDate &&
-                platform.LastCompletedChunkEndDate.Value >= startDate &&
-                platform.LastCompletedChunkEndDate.Value <= accountToday;
+            DateOnly effectiveRangeStart = windowPlan.EffectiveRangeStart;
 
-            if (hasValidCheckpoint) // if chunks persisted, then it will be true
+            if (windowPlan.UsedValidCheckpoint) // if chunks persisted, then it will be true
             {
                 completedThrough = platform.LastCompletedChunkEndDate!.Value;
-                effectiveRangeStart = platform.SyncRangeStartDate!.Value;
                 hasPersistedChunks = true;
             }
-            else if (platform.SyncRangeStartDate.HasValue ||
-                     platform.SyncRangeEndDate.HasValue ||
-                     platform.LastCompletedChunkEndDate.HasValue)
+            else if (windowPlan.ShouldResetCheckpoint || platform.SyncRangeEndDate.HasValue)
             {
                 if (!await _unitOfWork.Platform.ResetSyncChunkProgressAsync(
                         platform.Id,
@@ -793,10 +778,7 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.LastCompletedChunkEndDate = null;
             }
 
-            var resumeStartDate = completedThrough.HasValue
-                ? completedThrough.Value.AddDays(1)
-                : startDate;
-            var chunks = BuildDateChunks(resumeStartDate, accountToday);
+            var chunks = BuildDateChunks(windowPlan.ResumeStartDate, accountToday);
 
             int campaignsSyncedCount = 0;
             int adSetsSyncedCount = 0;
@@ -937,6 +919,8 @@ public class GoogleAdsService : IGoogleAdsService
             // 8. Update final synchronization metadata ONLY after all required chunks have succeeded
             cancellationToken.ThrowIfCancellationRequested();
 
+            List<UnrecoveredDateGapDto> unrecoveredGaps = new();
+
             await _unitOfWork.ExecuteInTransactionAsync(async ct =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -961,10 +945,28 @@ public class GoogleAdsService : IGoogleAdsService
                             now);
                 }
 
+                unrecoveredGaps = SyncGapHelper.AddAndMergeGaps(
+                    platform.UnrecoveredSyncGapsJson,
+                    windowPlan.PendingUnrecoveredGaps,
+                    now);
+                platform.UnrecoveredSyncGapsJson = SyncGapHelper.SerializeGaps(unrecoveredGaps);
+
                 FinalizePlatformSyncMetadata(platform, now, isBackfillDue);
                 _unitOfWork.Platform.Update(platform);
                 await _unitOfWork.Complete();
             }, cancellationToken);
+
+            if (windowPlan.PendingUnrecoveredGaps.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Google Ads Platform {PlatformId} (Client {ClientId}) exceeded the {LimitDays}-day automatic recovery limit. Recovered {SyncStart}..{SyncEnd}; recorded unrecovered gap(s): {Gaps}.",
+                    platform.Id,
+                    platform.ClientId,
+                    AutoRecoveryLimitDays,
+                    effectiveRangeStart,
+                    accountToday,
+                    string.Join(", ", windowPlan.PendingUnrecoveredGaps.Select(g => $"{g.StartDate:yyyy-MM-dd}..{g.EndDate:yyyy-MM-dd}")));
+            }
 
             _logger.LogInformation(
                 "Successfully synchronized Google Ads Platform {PlatformId} for Client {ClientId}: Campaigns={Campaigns}, AdSets={AdSets}, Ads={Ads}, AssetGroups={AssetGroups}, Metrics={Metrics}, Dates={Start}..{End}, TimeZone={TimeZone}, Initial={Initial}, Backfill={Backfill}.",
@@ -975,7 +977,7 @@ public class GoogleAdsService : IGoogleAdsService
                 adsSyncedCount,
                 assetGroupsSyncedCount,
                 metricsUpsertedCount,
-                startDate,
+                effectiveRangeStart,
                 accountToday,
                 effectiveTimeZone ?? "UTC",
                 isInitialImport,
@@ -999,12 +1001,15 @@ public class GoogleAdsService : IGoogleAdsService
                 AdsSynced = adsSyncedCount,
                 AssetGroupsSynced = assetGroupsSyncedCount,
                 DailyMetricsUpserted = metricsUpsertedCount,
-                SyncedFromDate = startDate,
+                SyncedFromDate = effectiveRangeStart,
                 SyncedToDate = accountToday,
                 LastSyncedAt = platform.LastSyncedAt,
                 LastBackfillAt = platform.LastBackfillAt,
+                UnrecoveredGaps = unrecoveredGaps,
                 SyncStatus = SyncStatus.Succeeded.ToString(),
-                Message = "Google Ads data synchronized successfully."
+                Message = windowPlan.PendingUnrecoveredGaps.Count > 0
+                    ? $"Google Ads data synchronized for the most recent {AutoRecoveryLimitDays} days; older missing period recorded as unrecovered gap."
+                    : "Google Ads data synchronized successfully."
             };
         }
         catch (SyncLockLostException)
@@ -1089,6 +1094,104 @@ public class GoogleAdsService : IGoogleAdsService
     public static DateOnly GetInitialSyncStartDate(DateOnly accountToday)
     {
         return accountToday.AddMonths(-InitialImportMonths).AddDays(1);
+    }
+
+    /// <summary>
+    /// Represents the resolved reporting date range, checkpoint handling, and any unrecovered
+    /// date gaps for a synchronization run.
+    /// </summary>
+    /// <param name="StartDate">Inclusive start date calculated for the synchronization window.</param>
+    /// <param name="EffectiveRangeStart">Actual inclusive start date of the full recovered range, preserving an active checkpoint start when resuming.</param>
+    /// <param name="ResumeStartDate">Inclusive date from which chunk fetching should start or resume.</param>
+    /// <param name="EndDate">Inclusive end date of the synchronization window (the account's current reporting date).</param>
+    /// <param name="UsedValidCheckpoint">True when an existing partial-sync checkpoint is valid and will be resumed.</param>
+    /// <param name="ShouldResetCheckpoint">True when stale or invalidated checkpoint state should be cleared before fetching.</param>
+    /// <param name="PendingUnrecoveredGaps">Older missing date ranges beyond the 90-day automatic recovery limit to record upon completion.</param>
+    public sealed record SyncWindowPlan(
+        DateOnly StartDate,
+        DateOnly EffectiveRangeStart,
+        DateOnly ResumeStartDate,
+        DateOnly EndDate,
+        bool UsedValidCheckpoint,
+        bool ShouldResetCheckpoint,
+        IReadOnlyList<(DateOnly StartDate, DateOnly EndDate)> PendingUnrecoveredGaps);
+
+    /// <summary>
+    /// Computes the synchronization date window and any unrecovered date gaps, enforcing
+    /// the 90-day automatic recovery limit after a prior sync while preserving genuine
+    /// partial-sync checkpoints so recoverable dates are not misclassified as unrecovered.
+    /// </summary>
+    public static SyncWindowPlan CalculateSyncWindowPlan(
+        DateOnly accountToday,
+        DateOnly? lastSyncDate,
+        bool isBackfillDue,
+        DateOnly? checkpointRangeStart,
+        DateOnly? checkpointLastCompletedEnd)
+    {
+        bool hasAnyCheckpoint = checkpointRangeStart.HasValue || checkpointLastCompletedEnd.HasValue;
+        bool hasValidBounds =
+            checkpointRangeStart.HasValue &&
+            checkpointLastCompletedEnd.HasValue &&
+            checkpointLastCompletedEnd.Value >= checkpointRangeStart.Value &&
+            checkpointLastCompletedEnd.Value <= accountToday;
+
+        if (!lastSyncDate.HasValue)
+        {
+            var initialStart = GetInitialSyncStartDate(accountToday);
+            if (initialStart > accountToday) initialStart = accountToday;
+
+            bool useCheckpoint = hasValidBounds &&
+                checkpointRangeStart!.Value <= initialStart &&
+                checkpointLastCompletedEnd!.Value >= initialStart;
+
+            return useCheckpoint
+                ? new(initialStart, checkpointRangeStart!.Value, checkpointLastCompletedEnd!.Value.AddDays(1), accountToday, true, false, Array.Empty<(DateOnly, DateOnly)>())
+                : new(initialStart, initialStart, initialStart, accountToday, false, hasAnyCheckpoint, Array.Empty<(DateOnly, DateOnly)>());
+        }
+
+        var lastSync = lastSyncDate.Value > accountToday ? accountToday : lastSyncDate.Value;
+        var recoveryLimitStart = accountToday.AddDays(-(AutoRecoveryLimitDays - 1));
+        if (recoveryLimitStart > accountToday) recoveryLimitStart = accountToday;
+
+        var backfillStart = accountToday.AddDays(-(BackfillWindowDays - 1));
+        var desiredStart = isBackfillDue && backfillStart < lastSync ? backfillStart : lastSync;
+        if (desiredStart > accountToday) desiredStart = accountToday;
+
+        var pendingGaps = new List<(DateOnly StartDate, DateOnly EndDate)>();
+
+        if (hasValidBounds && checkpointLastCompletedEnd!.Value >= lastSync)
+        {
+            var cpStart = checkpointRangeStart!.Value;
+            var cpEnd = checkpointLastCompletedEnd.Value;
+            bool contiguousWithLastSync = cpStart <= lastSync.AddDays(1);
+
+            if (!contiguousWithLastSync && lastSync.AddDays(1) <= cpStart.AddDays(-1))
+                pendingGaps.Add((lastSync.AddDays(1), cpStart.AddDays(-1)));
+
+            if (accountToday.DayNumber - cpEnd.DayNumber <= AutoRecoveryLimitDays)
+            {
+                if (!contiguousWithLastSync || cpStart <= desiredStart || accountToday.DayNumber - lastSync.DayNumber > AutoRecoveryLimitDays)
+                    return new(cpStart, cpStart, cpEnd.AddDays(1), accountToday, true, false, pendingGaps);
+
+                pendingGaps.Clear();
+                return new(desiredStart, desiredStart, desiredStart, accountToday, false, true, pendingGaps);
+            }
+
+            if (cpEnd.AddDays(1) <= recoveryLimitStart.AddDays(-1))
+                pendingGaps.Add((cpEnd.AddDays(1), recoveryLimitStart.AddDays(-1)));
+
+            return new(recoveryLimitStart, recoveryLimitStart, recoveryLimitStart, accountToday, false, true, pendingGaps);
+        }
+
+        if (accountToday.DayNumber - lastSync.DayNumber > AutoRecoveryLimitDays)
+        {
+            if (lastSync.AddDays(1) <= recoveryLimitStart.AddDays(-1))
+                pendingGaps.Add((lastSync.AddDays(1), recoveryLimitStart.AddDays(-1)));
+
+            return new(recoveryLimitStart, recoveryLimitStart, recoveryLimitStart, accountToday, false, hasAnyCheckpoint, pendingGaps);
+        }
+
+        return new(desiredStart, desiredStart, desiredStart, accountToday, false, hasAnyCheckpoint, pendingGaps);
     }
 
     /// <summary>
@@ -2079,13 +2182,15 @@ public class GoogleAdsService : IGoogleAdsService
                 platform.Id);
         }
 
-        return PlatformSyncResultDto.Fail(
+        var result = PlatformSyncResultDto.Fail(
             platform.Id,
             platform.ClientId,
             platform.PlatformType,
             errorCode,
             message,
             syncStatus: released ? outcomeStatus.ToString() : null);
+        result.UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson);
+        return result;
     }
 
     // ─── Mapping & Parsing Helpers ───────────────────────────────────────────────────

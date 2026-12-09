@@ -397,6 +397,7 @@ public class PlatformSyncResultDto
     public DateOnly? SyncedToDate { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
     public DateTimeOffset? LastBackfillAt { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
     public string? SyncStatus { get; set; }
     public string? ErrorCode { get; set; }
     public string Message { get; set; } = null!;
