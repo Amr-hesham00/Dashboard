@@ -68,6 +68,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<GoogleOAuthStateStore>();
 builder.Services.AddDataProtection();
 builder.Services.AddHttpClient<IGoogleOAuthService, GoogleOAuthService>();
+builder.Services.AddScoped<PlatformSyncPersister>();
 builder.Services.AddScoped<IGoogleAdsService, GoogleAdsService>();
 #endregion
 //-----------------------------------DbContext, Identity------------------------------------

@@ -458,7 +458,7 @@ public sealed class GoogleAdsPhase3InitialSyncTests : IAsyncLifetime
         {
             var backfillResult = await service3.SynchronizePlatformAsync(client.Id, platform.Id);
             var expectedBackfillEnd = new DateOnly(2026, 12, 9);
-            var expectedBackfillStart = expectedBackfillEnd.AddDays(-(GoogleAdsService.BackfillWindowDays - 1)); // 2026-11-10
+            var expectedBackfillStart = expectedBackfillEnd.AddDays(-(PlatformSyncPolicy.Default.BackfillWindowDays - 1)); // 2026-11-10
             Assert.True(backfillResult.Success);
             Assert.False(backfillResult.IsInitialImport);
             Assert.True(backfillResult.BackfillExecuted);

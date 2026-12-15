@@ -337,7 +337,7 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
             var lockedPlatform = await inspectDb.platform.AsNoTracking().SingleAsync(p => p.Id == platform.Id);
             Assert.Equal(SyncStatus.InProgress, lockedPlatform.LastSyncStatus);
             Assert.NotNull(lockedPlatform.SyncLockToken);
-            Assert.Equal(_timeProvider.GetUtcNow() + GoogleAdsService.SyncLockDuration, lockedPlatform.SyncLockExpiresAt);
+            Assert.Equal(_timeProvider.GetUtcNow() + PlatformSyncPolicy.Default.SyncLockDuration, lockedPlatform.SyncLockExpiresAt);
 
             release.SetResult(true);
             var result = await syncTask;
