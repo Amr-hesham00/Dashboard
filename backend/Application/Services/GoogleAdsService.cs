@@ -21,22 +21,7 @@ namespace Dashboard.Application.Services;
 /// </summary>
 public class GoogleAdsService : IGoogleAdsService
 {
-    public const int InitialImportMonths = 6;
-    public const int AutoRecoveryLimitDays = 90;
-    public const int BackfillWindowDays = 30;
-    public const int BackfillIntervalDays = 7;
-    public const int MaxDateChunkDays = 7;
-    public static readonly TimeSpan SyncLockDuration = TimeSpan.FromMinutes(5);
-
-    private static readonly PlatformSyncPolicy SyncPolicy = new()
-    {
-        InitialImportMonths = InitialImportMonths,
-        AutoRecoveryLimitDays = AutoRecoveryLimitDays,
-        BackfillWindowDays = BackfillWindowDays,
-        BackfillIntervalDays = BackfillIntervalDays,
-        MaxDateChunkDays = MaxDateChunkDays,
-        SyncLockDuration = SyncLockDuration
-    };
+    private static readonly PlatformSyncPolicy SyncPolicy = PlatformSyncPolicy.Default;
 
     private const string DirectAndMccAdvertiserQuery = @"
         SELECT
@@ -104,7 +89,7 @@ public class GoogleAdsService : IGoogleAdsService
             campaign.id
         FROM asset_group";
 
-    private readonly IGoogleOAuthService _googleOAuthService;
+    private readonly IPlatformConnectionService _connectionService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IConfiguration _configuration;
     private readonly TimeProvider _timeProvider;
@@ -112,14 +97,14 @@ public class GoogleAdsService : IGoogleAdsService
     private readonly PlatformSyncPersister _persister;
 
     public GoogleAdsService(
-        IGoogleOAuthService googleOAuthService,
+        IPlatformConnectionService connectionService,
         IUnitOfWork unitOfWork,
         IConfiguration configuration,
         TimeProvider timeProvider,
         ILogger<GoogleAdsService> logger,
         PlatformSyncPersister? persister = null)
     {
-        _googleOAuthService = googleOAuthService;
+        _connectionService = connectionService;
         _unitOfWork = unitOfWork;
         _configuration = configuration;
         _timeProvider = timeProvider;
@@ -187,7 +172,7 @@ public class GoogleAdsService : IGoogleAdsService
             throw new ArgumentException("A Dashboard user ID is required.", nameof(userId));
 
         // 1. Resolve active OAuth credentials
-        var credentials = await _googleOAuthService.GetValidCredentialsAsync(userId, cancellationToken);
+        var credentials = await _connectionService.GetValidCredentialsAsync(PlatformType.GoogleAds, userId, cancellationToken);
         if (!credentials.Success || string.IsNullOrEmpty(credentials.RefreshToken))
         {
             var errCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.NotConnected;
@@ -660,7 +645,7 @@ public class GoogleAdsService : IGoogleAdsService
                     lockToken: lockToken);
             }
 
-            var credentials = await _googleOAuthService.GetValidCredentialsAsync(userId, cancellationToken);
+            var credentials = await _connectionService.GetValidCredentialsAsync(PlatformType.GoogleAds, userId, cancellationToken);
             if (!credentials.Success || string.IsNullOrEmpty(credentials.RefreshToken))
             {
                 var errCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.AuthorizationFailed;
@@ -994,7 +979,7 @@ public class GoogleAdsService : IGoogleAdsService
                     "Google Ads Platform {PlatformId} (Client {ClientId}) exceeded the {LimitDays}-day automatic recovery limit. Recovered {SyncStart}..{SyncEnd}; recorded unrecovered gap(s): {Gaps}.",
                     platform.Id,
                     platform.ClientId,
-                    AutoRecoveryLimitDays,
+                    SyncPolicy.AutoRecoveryLimitDays,
                     effectiveRangeStart,
                     accountToday,
                     string.Join(", ", windowPlan.PendingUnrecoveredGaps.Select(g => $"{g.StartDate:yyyy-MM-dd}..{g.EndDate:yyyy-MM-dd}")));
@@ -1040,7 +1025,7 @@ public class GoogleAdsService : IGoogleAdsService
                 UnrecoveredGaps = unrecoveredGaps,
                 SyncStatus = SyncStatus.Succeeded.ToString(),
                 Message = windowPlan.PendingUnrecoveredGaps.Count > 0
-                    ? $"Google Ads data synchronized for the most recent {AutoRecoveryLimitDays} days; older missing period recorded as unrecovered gap."
+                    ? $"Google Ads data synchronized for the most recent {SyncPolicy.AutoRecoveryLimitDays} days; older missing period recorded as unrecovered gap."
                     : "Google Ads data synchronized successfully."
             };
         }
@@ -1134,7 +1119,7 @@ public class GoogleAdsService : IGoogleAdsService
     public static IReadOnlyList<(DateOnly StartDate, DateOnly EndDate)> BuildDateChunks(
         DateOnly startDate,
         DateOnly endDate,
-        int chunkDays = MaxDateChunkDays)
+        int? chunkDays = null)
         => SyncWindowPlanner.BuildDateChunks(startDate, endDate, SyncPolicy, chunkDays);
 
     /// <summary>

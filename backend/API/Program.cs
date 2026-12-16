@@ -4,6 +4,7 @@ using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Dashboard.Infrastructure.Workers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -65,9 +66,13 @@ builder.Services.AddHttpClient<IExchangeRateApiService, ExchangeRateApiService>(
 });
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<GoogleOAuthStateStore>();
+builder.Services.AddSingleton<OAuthStateStore>();
 builder.Services.AddDataProtection();
-builder.Services.AddHttpClient<IGoogleOAuthService, GoogleOAuthService>();
+builder.Services.AddHttpClient<GoogleOAuthAdapter>();
+builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, GoogleOAuthAdapter>(
+    PlatformType.GoogleAds,
+    (sp, _) => sp.GetRequiredService<GoogleOAuthAdapter>());
+builder.Services.AddScoped<IPlatformConnectionService, PlatformConnectionService>();
 builder.Services.AddScoped<PlatformSyncPersister>();
 builder.Services.AddScoped<IGoogleAdsService, GoogleAdsService>();
 #endregion

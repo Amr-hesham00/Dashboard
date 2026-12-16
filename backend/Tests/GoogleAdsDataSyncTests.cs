@@ -6,6 +6,7 @@ using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Grpc.Core;
 using Microsoft.AspNetCore.DataProtection;
@@ -35,7 +36,7 @@ public class GoogleAdsDataSyncTests
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsDataSyncTests()
     {
@@ -54,7 +55,7 @@ public class GoogleAdsDataSyncTests
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
     private sealed class SyncTestableGoogleAdsService : GoogleAdsService
@@ -117,12 +118,12 @@ public class GoogleAdsDataSyncTests
         public List<(string CustomerId, DateOnly StartDate, DateOnly EndDate)> RecordedMetricQueries { get; } = new();
 
         public SyncTestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
+            IPlatformConnectionService connectionService,
             IUnitOfWork unitOfWork,
             IConfiguration configuration,
             TimeProvider timeProvider,
             ILogger<GoogleAdsService> logger)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
+            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
         {
         }
 
@@ -228,7 +229,7 @@ public class GoogleAdsDataSyncTests
     }
 
     private (
-        GoogleOAuthService OAuthService,
+        PlatformConnectionService OAuthService,
         SyncTestableGoogleAdsService AdsService,
         AppDbContext DbContext,
         UnitOfWork UnitOfWork)
@@ -261,23 +262,25 @@ public class GoogleAdsDataSyncTests
         var handler = httpHandler ?? CreateDefaultRefreshTokenHandler();
         var httpClient = new HttpClient(handler);
 
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            Mock.Of<ILogger<GoogleOAuthService>>());
-
+            Mock.Of<ILogger<PlatformConnectionService>>());
         var adsService = new SyncTestableGoogleAdsService(
-            oauthService,
+            connectionService,
             uow,
             _configuration,
             _timeProvider,
             Mock.Of<ILogger<GoogleAdsService>>());
 
-        return (oauthService, adsService, db, uow);
+        return (connectionService, adsService, db, uow);
     }
 
     private async Task<OAuthConnection> SeedOAuthConnectionAsync(

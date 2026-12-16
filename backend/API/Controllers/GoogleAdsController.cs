@@ -1,6 +1,7 @@
 using Dashboard.Application.DTOs;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
+using Dashboard.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
@@ -12,14 +13,14 @@ namespace Dashboard.API.Controllers;
 [Authorize]
 public class GoogleAdsController : ControllerBase
 {
-    private readonly IGoogleOAuthService _googleOAuthService;
+    private readonly IPlatformConnectionService _connectionService;
     private readonly IGoogleAdsService? _googleAdsService;
 
     public GoogleAdsController(
-        IGoogleOAuthService googleOAuthService,
+        IPlatformConnectionService connectionService,
         IGoogleAdsService? googleAdsService = null)
     {
-        _googleOAuthService = googleOAuthService;
+        _connectionService = connectionService;
         _googleAdsService = googleAdsService;
     }
 
@@ -37,7 +38,7 @@ public class GoogleAdsController : ControllerBase
             return Unauthorized(new { message = "User identity not found in token." });
         }
 
-        var result = await _googleOAuthService.StartAuthorization(userId);
+        var result = await _connectionService.StartAuthorizationAsync(PlatformType.GoogleAds, userId);
         if (result.AlreadyConnected)
         {
             return Conflict(new
@@ -53,7 +54,7 @@ public class GoogleAdsController : ControllerBase
             HttpOnly = true,
             Secure = Request.IsHttps,
             SameSite = Request.IsHttps ? SameSiteMode.None : SameSiteMode.Lax,
-            Expires = DateTimeOffset.UtcNow.Add(GoogleOAuthStateStore.Lifetime)
+            Expires = DateTimeOffset.UtcNow.Add(OAuthStateStore.Lifetime)
         });
 
         return Ok(new { authorizationUrl = result.AuthorizationUrl });
@@ -74,8 +75,8 @@ public class GoogleAdsController : ControllerBase
     {
         var browserState = Request.Cookies["g_oauth_state"];
 
-        var request = new GoogleOAuthCallbackRequest(code, state, error, browserState);
-        var result = await _googleOAuthService.HandleCallbackAsync(request, cancellationToken);
+        var request = new OAuthCallbackRequest(code, state, error, browserState);
+        var result = await _connectionService.HandleCallbackAsync(PlatformType.GoogleAds, request, cancellationToken);
 
         // Delete the single-use state cookie
         Response.Cookies.Delete("g_oauth_state", new CookieOptions
@@ -333,7 +334,7 @@ public class GoogleAdsController : ControllerBase
             return Unauthorized(new { message = "User identity not found in token." });
         }
 
-        var disconnected = await _googleOAuthService.DisconnectAsync(userId, cancellationToken);
+        var disconnected = await _connectionService.DisconnectAsync(PlatformType.GoogleAds, userId, cancellationToken);
         if (!disconnected)
         {
             return NotFound(new

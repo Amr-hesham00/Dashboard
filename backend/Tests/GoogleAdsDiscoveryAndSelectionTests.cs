@@ -6,6 +6,7 @@ using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -37,7 +38,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsDiscoveryAndSelectionTests()
     {
@@ -55,7 +56,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
     private sealed class TestableGoogleAdsService : GoogleAdsService
@@ -66,14 +67,14 @@ public class GoogleAdsDiscoveryAndSelectionTests
         public List<string> QueriedAccessibleCustomerIds { get; } = new();
 
         public TestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
+            IPlatformConnectionService connectionService,
             IUnitOfWork unitOfWork,
             IConfiguration configuration,
             TimeProvider timeProvider,
             ILogger<GoogleAdsService> logger,
             Func<string, string?, IReadOnlyList<string>> listAccessibleFunc,
             Func<string, IReadOnlyList<GoogleAdsCustomerAccountDto>> queryDirectAccountsFunc)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
+            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
         {
             _listAccessibleFunc = listAccessibleFunc;
             _queryDirectAccountsFunc = queryDirectAccountsFunc;
@@ -99,7 +100,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
     }
 
     private (
-        GoogleOAuthService OAuthService,
+        PlatformConnectionService OAuthService,
         TestableGoogleAdsService AdsService,
         AppDbContext DbContext,
         UnitOfWork UnitOfWork)
@@ -139,14 +140,17 @@ public class GoogleAdsDiscoveryAndSelectionTests
         var handler = httpHandler ?? new Mock<HttpMessageHandler>().Object;
         var httpClient = new HttpClient(handler);
 
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            Mock.Of<ILogger<GoogleOAuthService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>());
 
         var defaultListFunc = listAccessibleFunc ?? ((_, _) => new[]
         {
@@ -225,7 +229,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
         });
 
         var adsService = new TestableGoogleAdsService(
-            oauthService,
+            connectionService,
             uow,
             _configuration,
             _timeProvider,
@@ -233,7 +237,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
             defaultListFunc,
             defaultQueryFunc);
 
-        return (oauthService, adsService, dbContext, uow);
+        return (connectionService, adsService, dbContext, uow);
     }
 
     private async Task<OAuthConnection> SeedConnectedUserAsync(
@@ -790,17 +794,20 @@ public class GoogleAdsDiscoveryAndSelectionTests
             new OAuthConnectionRepo(db));
 
         using var httpClient = new HttpClient();
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            config,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             dpProvider,
-            new GoogleOAuthStateStore(TimeProvider.System),
-            config,
+            new OAuthStateStore(TimeProvider.System),
             TimeProvider.System,
-            Mock.Of<ILogger<GoogleOAuthService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>());
 
         var liveAdsService = new GoogleAdsService(
-            oauthService,
+            connectionService,
             uow,
             config,
             TimeProvider.System,

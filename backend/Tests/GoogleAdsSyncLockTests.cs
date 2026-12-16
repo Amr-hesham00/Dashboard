@@ -5,6 +5,7 @@ using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Grpc.Core;
 using Microsoft.AspNetCore.DataProtection;
@@ -36,7 +37,7 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsSyncLockTests()
     {
@@ -57,7 +58,7 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
     public async Task InitializeAsync()
@@ -129,12 +130,12 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
         public List<(DateOnly StartDate, DateOnly EndDate)> RecordedMetricQueries { get; } = new();
 
         public LockTestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
+            IPlatformConnectionService connectionService,
             IUnitOfWork unitOfWork,
             IConfiguration configuration,
             TimeProvider timeProvider,
             ILogger<GoogleAdsService> logger)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
+            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
         {
         }
 
@@ -227,17 +228,19 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
             new AssetGroupRepo(db),
             new DailyAssetGroupMetricsRepo(db));
 
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             new HttpClient(CreateTokenHandler()),
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            Mock.Of<ILogger<GoogleOAuthService>>());
-
+            Mock.Of<ILogger<PlatformConnectionService>>());
         var service = new LockTestableGoogleAdsService(
-            oauthService,
+            connectionService,
             uow,
             _configuration,
             _timeProvider,

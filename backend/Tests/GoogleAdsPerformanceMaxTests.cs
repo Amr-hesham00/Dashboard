@@ -5,6 +5,7 @@ using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -29,7 +30,7 @@ public class GoogleAdsPerformanceMaxTests
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsPerformanceMaxTests()
     {
@@ -48,7 +49,7 @@ public class GoogleAdsPerformanceMaxTests
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
     private sealed class PMaxTestableGoogleAdsService : GoogleAdsService
@@ -81,12 +82,12 @@ public class GoogleAdsPerformanceMaxTests
             (_, _, _) => Task.FromResult<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>>(Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>());
 
         public PMaxTestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
+            IPlatformConnectionService connectionService,
             IUnitOfWork unitOfWork,
             IConfiguration configuration,
             TimeProvider timeProvider,
             ILogger<GoogleAdsService> logger)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
+            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
         {
         }
 
@@ -177,7 +178,7 @@ public class GoogleAdsPerformanceMaxTests
         return mockHttp.Object;
     }
 
-    private (AppDbContext Db, IUnitOfWork Uow, GoogleOAuthService OAuthService) CreateTestContext()
+    private (AppDbContext Db, IUnitOfWork Uow, PlatformConnectionService OAuthService) CreateTestContext()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -224,18 +225,19 @@ public class GoogleAdsPerformanceMaxTests
             dailyAssetGroupMetricsRepo);
 
         var httpClient = new HttpClient(CreateDefaultRefreshTokenHandler());
-        var oauthLogger = new Mock<ILogger<GoogleOAuthService>>().Object;
-
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            oauthLogger);
+            Mock.Of<ILogger<PlatformConnectionService>>());
 
-        return (db, uow, oauthService);
+        return (db, uow, connectionService);
     }
 
     private async Task<(Client Client, Platform Platform)> SeedConnectedClientAndPlatformAsync(

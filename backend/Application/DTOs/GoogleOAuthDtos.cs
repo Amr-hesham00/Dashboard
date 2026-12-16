@@ -79,35 +79,35 @@ public class GoogleTokenErrorResponse
 public static class GoogleOAuthErrorCodes
 {
     // Google-defined errors (authorization redirect or token endpoint)
-    public const string AccessDenied = "access_denied";
-    public const string InvalidRequest = "invalid_request";
+    public const string AccessDenied = OAuthErrorCodes.AccessDenied;
+    public const string InvalidRequest = OAuthErrorCodes.InvalidRequest;
     public const string RedirectUriMismatch = "redirect_uri_mismatch";
-    public const string InvalidClient = "invalid_client";
-    public const string InvalidGrant = "invalid_grant";
+    public const string InvalidClient = OAuthErrorCodes.InvalidClient;
+    public const string InvalidGrant = OAuthErrorCodes.InvalidGrant;
     public const string AdminPolicyEnforced = "admin_policy_enforced";
     public const string OrgInternal = "org_internal";
     public const string DisallowedUserAgent = "disallowed_useragent";
     public const string DeletedClient = "deleted_client";
 
     // Application-defined errors
-    public const string AlreadyConnected = "already_connected";
-    public const string NotConnected = "not_connected";
-    public const string InvalidState = "invalid_state";
-    public const string ScopeNotGranted = "scope_not_granted";
-    public const string MissingRefreshToken = "missing_refresh_token";
-    public const string NotConfigured = "not_configured";
-    public const string AuthorizationFailed = "authorization_failed";
+    public const string AlreadyConnected = OAuthErrorCodes.AlreadyConnected;
+    public const string NotConnected = OAuthErrorCodes.NotConnected;
+    public const string InvalidState = OAuthErrorCodes.InvalidState;
+    public const string ScopeNotGranted = OAuthErrorCodes.ScopeNotGranted;
+    public const string MissingRefreshToken = OAuthErrorCodes.MissingRefreshToken;
+    public const string NotConfigured = OAuthErrorCodes.NotConfigured;
+    public const string AuthorizationFailed = OAuthErrorCodes.AuthorizationFailed;
 
     // Account discovery & selection errors
     public const string DiscoveryFailed = "discovery_failed";
     public const string InvalidCustomerId = "invalid_customer_id";
     public const string UnauthorizedCustomerAccount = "unauthorized_customer_account";
     public const string ManagerAccountNotAllowed = "manager_account_not_allowed";
-    public const string ClientNotFound = "client_not_found";
-    public const string UnauthorizedClient = "unauthorized_client";
-    public const string CustomerAlreadyLinked = "customer_already_linked";
-    public const string AccountAssociationImmutable = "account_association_immutable";
-    public const string UnsupportedCustomerCurrency = "unsupported_customer_currency";
+    public const string ClientNotFound = OAuthErrorCodes.ClientNotFound;
+    public const string UnauthorizedClient = OAuthErrorCodes.UnauthorizedClient;
+    public const string CustomerAlreadyLinked = OAuthErrorCodes.AccountAlreadyLinked;
+    public const string AccountAssociationImmutable = OAuthErrorCodes.AccountAssociationImmutable;
+    public const string UnsupportedCustomerCurrency = OAuthErrorCodes.UnsupportedCurrency;
 
     // Synchronization errors
     public const string PlatformNotFound = "platform_not_found";
