@@ -100,6 +100,37 @@ public sealed class CanonicalDailyAssetGroupMetricRecord
 }
 
 /// <summary>
+/// Platform-independent OAuth credentials passed to an ads adapter.
+/// </summary>
+public sealed record PlatformAdapterCredentials(
+    string? AccessToken,
+    string? RefreshToken);
+
+/// <summary>
+/// Platform-independent account context passed to an ads adapter during synchronization.
+/// </summary>
+public sealed record PlatformSyncAccountContext(
+    string AccountId,
+    string? ManagerAccountId,
+    PlatformAdapterCredentials Credentials);
+
+/// <summary>
+/// Platform-independent discovered advertising account returned by an ads adapter.
+/// </summary>
+public sealed class CanonicalDiscoveredAccount
+{
+    public string ExternalAccountId { get; init; } = null!;
+    public string FormattedAccountId { get; init; } = null!;
+    public string AccountName { get; init; } = null!;
+    public bool IsManager { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? ManagerAccountId { get; init; }
+    public long Level { get; init; }
+    public int? AssociatedClientId { get; set; }
+    public string? AssociatedClientName { get; set; }
+}
+
+/// <summary>
 /// Counts of entities and metrics processed during a canonical sync persistence call.
 /// </summary>
 public readonly record struct CanonicalSyncPersistResult(

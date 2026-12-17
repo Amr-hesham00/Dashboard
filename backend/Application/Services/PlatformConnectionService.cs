@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Domain.Entities;
@@ -26,6 +27,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
 
     private readonly IServiceProvider? _serviceProvider;
     private readonly IReadOnlyDictionary<PlatformType, IPlatformOAuthAdapter>? _adaptersByPlatform;
+    private readonly IReadOnlyDictionary<PlatformType, IPlatformAdsService>? _adsServicesByPlatform;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IDataProtectionProvider _dataProtectionProvider;
     private readonly OAuthStateStore _stateStore;
@@ -51,6 +53,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
 
     private PlatformConnectionService(
         IReadOnlyDictionary<PlatformType, IPlatformOAuthAdapter> adaptersByPlatform,
+        IReadOnlyDictionary<PlatformType, IPlatformAdsService>? adsServicesByPlatform,
         IUnitOfWork unitOfWork,
         IDataProtectionProvider dataProtectionProvider,
         OAuthStateStore stateStore,
@@ -58,6 +61,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         ILogger<PlatformConnectionService> logger)
     {
         _adaptersByPlatform = adaptersByPlatform;
+        _adsServicesByPlatform = adsServicesByPlatform;
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
         _dataProtectionProvider = dataProtectionProvider ?? throw new ArgumentNullException(nameof(dataProtectionProvider));
         _stateStore = stateStore ?? throw new ArgumentNullException(nameof(stateStore));
@@ -66,8 +70,8 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
     }
 
     /// <summary>
-    /// Creates a <see cref="PlatformConnectionService"/> bound to an explicit set of adapters
-    /// (useful for unit tests without building a full DI service provider).
+    /// Creates a <see cref="PlatformConnectionService"/> bound to an explicit set of OAuth adapters
+    /// and optional platform ads services (useful for unit tests without building a full DI container).
     /// </summary>
     public static PlatformConnectionService CreateWithAdapters(
         IEnumerable<IPlatformOAuthAdapter> adapters,
@@ -75,7 +79,8 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         IDataProtectionProvider dataProtectionProvider,
         OAuthStateStore stateStore,
         TimeProvider timeProvider,
-        ILogger<PlatformConnectionService> logger)
+        ILogger<PlatformConnectionService> logger,
+        IEnumerable<IPlatformAdsService>? adsServices = null)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
@@ -87,8 +92,21 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
             map[adapter.PlatformType] = adapter;
         }
 
+        Dictionary<PlatformType, IPlatformAdsService>? adsMap = null;
+        if (adsServices is not null)
+        {
+            adsMap = new Dictionary<PlatformType, IPlatformAdsService>();
+            foreach (var service in adsServices)
+            {
+                if (service is null)
+                    continue;
+                adsMap[service.PlatformType] = service;
+            }
+        }
+
         return new PlatformConnectionService(
             map,
+            adsMap,
             unitOfWork,
             dataProtectionProvider,
             stateStore,
@@ -555,6 +573,243 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         return PlatformClientDisconnectResult.Ok(
             client.Id,
             $"{platformType} account disconnected from '{client.CompanyName}'.");
+    }
+
+    public async Task<PlatformAccountDiscoveryResult> DiscoverAccessibleAccountsAsync(
+        PlatformType platformType,
+        string userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            throw new ArgumentException("A Dashboard user ID is required.", nameof(userId));
+
+        var adsService = ResolveAdsService(platformType);
+
+        var credentials = await GetValidCredentialsAsync(platformType, userId, cancellationToken);
+        if (!credentials.Success || !adsService.HasRequiredCredentials(credentials))
+        {
+            var errCode = credentials.ErrorCode ?? OAuthErrorCodes.NotConnected;
+            _logger.LogWarning(
+                "{PlatformType} account discovery failed for user {UserId} due to credential error {ErrorCode}.",
+                platformType, userId, errCode);
+            return new PlatformAccountDiscoveryResult
+            {
+                Success = false,
+                Connected = errCode != OAuthErrorCodes.NotConnected,
+                ErrorCode = errCode,
+                Message = adsService.GetUserErrorMessage(errCode)
+            };
+        }
+
+        IReadOnlyList<CanonicalDiscoveredAccount> discovered;
+        try
+        {
+            discovered = await adsService.DiscoverAccessibleAccountsAsync(
+                new PlatformAdapterCredentials(credentials.AccessToken, credentials.RefreshToken),
+                cancellationToken);
+        }
+        catch (Exception ex) when (adsService.IsProviderException(ex))
+        {
+            _logger.LogWarning(ex, "Failed to list accessible {PlatformType} accounts for user {UserId}.", platformType, userId);
+            return new PlatformAccountDiscoveryResult
+            {
+                Success = false,
+                Connected = true,
+                ErrorCode = GoogleOAuthErrorCodes.DiscoveryFailed,
+                Message = adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.DiscoveryFailed)
+            };
+        }
+
+        var discoveredById = discovered
+            .Where(a => !a.IsManager && a.Level <= 1)
+            .ToDictionary(a => a.ExternalAccountId, StringComparer.Ordinal);
+
+        if (credentials.ConnectionId.HasValue)
+        {
+            var linkedPlatforms = await _unitOfWork.Platform.GetByOAuthConnectionIdAsync(credentials.ConnectionId.Value);
+            foreach (var platform in linkedPlatforms)
+            {
+                if (platform.PlatformType == platformType &&
+                    platform.Status == PlatformStatus.Connected &&
+                    !string.IsNullOrEmpty(platform.ExternalAccountId) &&
+                    discoveredById.TryGetValue(platform.ExternalAccountId, out var item))
+                {
+                    item.AssociatedClientId = platform.ClientId;
+                    item.AssociatedClientName = platform.Client?.CompanyName;
+                }
+            }
+        }
+
+        var accounts = discoveredById.Values
+            .OrderBy(a => a.AccountName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.ExternalAccountId, StringComparer.Ordinal)
+            .ToList();
+
+        _logger.LogInformation(
+            "Discovered {AdvertiserCount} selectable {PlatformType} advertiser accounts for user {UserId}.",
+            accounts.Count,
+            platformType,
+            userId);
+
+        return new PlatformAccountDiscoveryResult
+        {
+            Success = true,
+            Connected = true,
+            Accounts = accounts
+        };
+    }
+
+    public async Task<PlatformAccountSelectionResult> SelectAndAssociateAccountAsync(
+        PlatformType platformType,
+        string userId,
+        int clientId,
+        string rawAccountId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            throw new ArgumentException("A Dashboard user ID is required.", nameof(userId));
+
+        var adsService = ResolveAdsService(platformType);
+
+        var normalizedAccountId = adsService.NormalizeAccountId(rawAccountId);
+        if (string.IsNullOrEmpty(normalizedAccountId))
+        {
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                GoogleOAuthErrorCodes.InvalidCustomerId,
+                adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.InvalidCustomerId));
+        }
+
+        var client = await _unitOfWork.Client.GetById(clientId);
+        if (client is null)
+        {
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                OAuthErrorCodes.ClientNotFound,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.ClientNotFound));
+        }
+
+        if (!string.Equals(client.ManagerId, userId, StringComparison.Ordinal))
+        {
+            _logger.LogWarning(
+                "User {UserId} attempted to associate a {PlatformType} account with unauthorized Client {ClientId} (owned by {ManagerId}).",
+                userId, platformType, client.Id, client.ManagerId);
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                OAuthErrorCodes.UnauthorizedClient,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.UnauthorizedClient));
+        }
+
+        var existingClientPlatform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, platformType);
+        var originalAccountId = adsService.NormalizeAccountId(existingClientPlatform?.ExternalAccountId);
+        if (!string.IsNullOrEmpty(originalAccountId) &&
+            !string.Equals(originalAccountId, normalizedAccountId, StringComparison.Ordinal))
+        {
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                OAuthErrorCodes.AccountAssociationImmutable,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.AccountAssociationImmutable));
+        }
+
+        var connection = await GetConnectionAsync(platformType, userId, cancellationToken);
+        if (connection is null)
+        {
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                OAuthErrorCodes.NotConnected,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.NotConnected));
+        }
+
+        var discovery = await DiscoverAccessibleAccountsAsync(platformType, userId, cancellationToken);
+        if (!discovery.Success)
+        {
+            var errCode = discovery.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed;
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                errCode,
+                discovery.Message ?? adsService.GetUserErrorMessage(errCode));
+        }
+
+        var matchedAccount = discovery.Accounts
+            .FirstOrDefault(a => string.Equals(a.ExternalAccountId, normalizedAccountId, StringComparison.Ordinal));
+
+        if (matchedAccount is null)
+        {
+            _logger.LogWarning(
+                "User {UserId} attempted to associate inaccessible {PlatformType} account {AccountId} with Client {ClientId}.",
+                userId, platformType, normalizedAccountId, client.Id);
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                GoogleOAuthErrorCodes.UnauthorizedCustomerAccount,
+                adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.UnauthorizedCustomerAccount));
+        }
+
+        var clientExternalId = !string.IsNullOrWhiteSpace(matchedAccount.FormattedAccountId)
+            ? matchedAccount.FormattedAccountId
+            : adsService.FormatAccountId(matchedAccount.ExternalAccountId);
+
+        var association = await AssociateAccountWithClientAsync(
+            new PlatformAccountAssociationRequest(
+                platformType,
+                userId,
+                client.Id,
+                matchedAccount.ExternalAccountId,
+                matchedAccount.AccountName,
+                matchedAccount.CurrencyCode ?? string.Empty,
+                matchedAccount.ManagerAccountId,
+                TimeZone: null,
+                ClientExternalId: clientExternalId),
+            cancellationToken);
+
+        if (!association.Success || !association.PlatformId.HasValue)
+        {
+            var errCode = association.ErrorCode ?? OAuthErrorCodes.AuthorizationFailed;
+            return PlatformAccountSelectionResult.Fail(
+                clientId,
+                errCode,
+                association.Message ?? adsService.GetUserErrorMessage(errCode));
+        }
+
+        var platform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, platformType);
+        var effectiveExternalId = client.ExternalId ?? clientExternalId;
+
+        return new PlatformAccountSelectionResult
+        {
+            Success = true,
+            Message = association.Message ?? $"{platformType} account associated with client successfully.",
+            PlatformId = association.PlatformId.Value,
+            ClientId = client.Id,
+            ClientName = client.CompanyName,
+            ExternalId = effectiveExternalId,
+            ExternalAccountId = matchedAccount.ExternalAccountId,
+            FormattedAccountId = matchedAccount.FormattedAccountId,
+            AccountName = matchedAccount.AccountName,
+            ManagerAccountId = matchedAccount.ManagerAccountId,
+            Currency = platform?.Currency.ToString() ?? matchedAccount.CurrencyCode ?? string.Empty,
+            TimeZone = platform?.TimeZone,
+            Status = platform?.Status.ToString() ?? PlatformStatus.Connected.ToString(),
+            OAuthConnectionId = association.OAuthConnectionId ?? connection.Id,
+            LastSyncedAt = platform?.LastSyncedAt,
+            LastBackfillAt = platform?.LastBackfillAt
+        };
+    }
+
+    public string FormatAccountId(PlatformType platformType, string accountId)
+    {
+        var adsService = TryResolveAdsService(platformType);
+        return adsService is not null ? adsService.FormatAccountId(accountId) : accountId;
+    }
+
+    private IPlatformAdsService ResolveAdsService(PlatformType platformType) =>
+        TryResolveAdsService(platformType)
+        ?? throw new NotSupportedException($"No platform ads service is registered for platform '{platformType}'.");
+
+    private IPlatformAdsService? TryResolveAdsService(PlatformType platformType)
+    {
+        if (_adsServicesByPlatform is not null && _adsServicesByPlatform.TryGetValue(platformType, out var registered))
+            return registered;
+
+        return _serviceProvider?.GetKeyedService<IPlatformAdsService>(platformType);
     }
 
     private IPlatformOAuthAdapter ResolveAdapter(PlatformType platformType)

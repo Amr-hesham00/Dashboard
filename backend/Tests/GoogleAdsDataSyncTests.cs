@@ -1,5 +1,6 @@
 using Dashboard.API.Controllers;
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
@@ -58,154 +59,6 @@ public class GoogleAdsDataSyncTests
         _stateStore = new OAuthStateStore(_timeProvider);
     }
 
-    private sealed class SyncTestableGoogleAdsService : GoogleAdsService
-    {
-        public Func<string, string?, IReadOnlyList<string>> ListAccessibleFunc { get; set; } =
-            (_, _) => new[] { "customers/3674643588" };
-
-        public Func<string, IReadOnlyList<GoogleAdsCustomerAccountDto>> QueryDirectAccountsFunc { get; set; } =
-            accessibleId => new List<GoogleAdsCustomerAccountDto>
-            {
-                new()
-                {
-                    CustomerId = "1757564917",
-                    FormattedCustomerId = "175-756-4917",
-                    DescriptiveName = "Alshiaka SAR Account",
-                    IsManager = false,
-                    CurrencyCode = "SAR",
-                    ManagerCustomerId = accessibleId,
-                    Level = 1
-                },
-                new()
-                {
-                    CustomerId = "9750530064",
-                    FormattedCustomerId = "975-053-0064",
-                    DescriptiveName = "Elzero EUR Account",
-                    IsManager = false,
-                    CurrencyCode = "EUR",
-                    ManagerCustomerId = accessibleId,
-                    Level = 1
-                }
-            };
-
-        public Func<string, GoogleAdsAccountDetailsDto?> QueryAccountDetailsFunc { get; set; } =
-            customerId => new GoogleAdsAccountDetailsDto
-            {
-                CustomerId = customerId,
-                DescriptiveName = customerId == "1757564917" ? "Alshiaka SAR Account" : "Elzero EUR Account",
-                CurrencyCode = customerId == "1757564917" ? "SAR" : "EUR",
-                TimeZone = customerId == "1757564917" ? "Asia/Riyadh" : "Europe/Berlin"
-            };
-
-        public Func<string, IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsCampaignRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAdGroupRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAdRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAssetGroupRecordDto>> QueryAssetGroupsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAssetGroupRecordDto>();
-
-        public Func<string, DateOnly, DateOnly, Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>> QueryDailyMetricsFunc { get; set; } =
-            (_, _, _) => Task.FromResult<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>(Array.Empty<GoogleAdsDailyMetricRecordDto>());
-
-        public Func<string, DateOnly, DateOnly, Task<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>>> QueryDailyAssetGroupMetricsFunc { get; set; } =
-            (_, _, _) => Task.FromResult<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>>(Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>());
-
-        public List<(string CustomerId, DateOnly StartDate, DateOnly EndDate)> RecordedMetricQueries { get; } = new();
-
-        public SyncTestableGoogleAdsService(
-            IPlatformConnectionService connectionService,
-            IUnitOfWork unitOfWork,
-            IConfiguration configuration,
-            TimeProvider timeProvider,
-            ILogger<GoogleAdsService> logger)
-            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
-        {
-        }
-
-        protected override Task<IReadOnlyList<string>> ListAccessibleCustomerResourceNamesAsync(
-            string refreshToken,
-            string? accessToken,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(ListAccessibleFunc(refreshToken, accessToken));
-
-        protected override Task<IReadOnlyList<GoogleAdsCustomerAccountDto>> QueryDirectAdvertiserAccountsAsync(
-            string refreshToken,
-            string? accessToken,
-            string accessibleCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryDirectAccountsFunc(accessibleCustomerId));
-
-        protected override Task<GoogleAdsAccountDetailsDto?> QueryAccountDetailsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAccountDetailsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryCampaignsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdGroupsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAssetGroupRecordDto>> QueryAssetGroupsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAssetGroupsFunc(customerId));
-
-        protected override async Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>> QueryDailyMetricsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            DateOnly startDate,
-            DateOnly endDate,
-            CancellationToken cancellationToken)
-        {
-            RecordedMetricQueries.Add((customerId, startDate, endDate));
-            return await QueryDailyMetricsFunc(customerId, startDate, endDate);
-        }
-
-        protected override async Task<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>> QueryDailyAssetGroupMetricsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            DateOnly startDate,
-            DateOnly endDate,
-            CancellationToken cancellationToken)
-        {
-            return await QueryDailyAssetGroupMetricsFunc(customerId, startDate, endDate);
-        }
-    }
-
     private static HttpMessageHandler CreateDefaultRefreshTokenHandler()
     {
         var mockHttp = new Mock<HttpMessageHandler>();
@@ -230,7 +83,7 @@ public class GoogleAdsDataSyncTests
 
     private (
         PlatformConnectionService OAuthService,
-        SyncTestableGoogleAdsService AdsService,
+        TestGoogleAdsPlatformHarness AdsService,
         AppDbContext DbContext,
         UnitOfWork UnitOfWork)
         CreateHarness(HttpMessageHandler? httpHandler = null)
@@ -262,6 +115,41 @@ public class GoogleAdsDataSyncTests
         var handler = httpHandler ?? CreateDefaultRefreshTokenHandler();
         var httpClient = new HttpClient(handler);
 
+        var adsService = new TestGoogleAdsPlatformHarness
+        {
+            ListAccessibleFunc = (_, _) => new[] { "customers/3674643588" },
+            QueryDirectAccountsFunc = accessibleId => new List<GoogleAdsCustomerAccountDto>
+            {
+                new()
+                {
+                    CustomerId = "1757564917",
+                    FormattedCustomerId = "175-756-4917",
+                    DescriptiveName = "Alshiaka SAR Account",
+                    IsManager = false,
+                    CurrencyCode = "SAR",
+                    ManagerCustomerId = accessibleId,
+                    Level = 1
+                },
+                new()
+                {
+                    CustomerId = "9750530064",
+                    FormattedCustomerId = "975-053-0064",
+                    DescriptiveName = "Elzero EUR Account",
+                    IsManager = false,
+                    CurrencyCode = "EUR",
+                    ManagerCustomerId = accessibleId,
+                    Level = 1
+                }
+            },
+            QueryAccountDetailsFunc = customerId => new GoogleAdsAccountDetailsDto
+            {
+                CustomerId = customerId,
+                DescriptiveName = customerId == "1757564917" ? "Alshiaka SAR Account" : "Elzero EUR Account",
+                CurrencyCode = customerId == "1757564917" ? "SAR" : "EUR",
+                TimeZone = customerId == "1757564917" ? "Asia/Riyadh" : "Europe/Berlin"
+            }
+        };
+
         var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
             _configuration,
@@ -272,13 +160,9 @@ public class GoogleAdsDataSyncTests
             _dataProtectionProvider,
             _stateStore,
             _timeProvider,
-            Mock.Of<ILogger<PlatformConnectionService>>());
-        var adsService = new SyncTestableGoogleAdsService(
-            connectionService,
-            uow,
-            _configuration,
-            _timeProvider,
-            Mock.Of<ILogger<GoogleAdsService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>(),
+            new IPlatformAdsService[] { adsService });
+        adsService.AttachServices(connectionService, uow, _timeProvider);
 
         return (connectionService, adsService, db, uow);
     }

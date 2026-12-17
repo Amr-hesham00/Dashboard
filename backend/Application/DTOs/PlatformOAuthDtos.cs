@@ -161,3 +161,38 @@ public sealed record PlatformClientDisconnectResult(
     public static PlatformClientDisconnectResult Fail(int clientId, string errorCode, string message) =>
         new(false, clientId, errorCode, message);
 }
+
+/// <summary>Platform-independent outcome of discovering accessible ad accounts for a connected user.</summary>
+public sealed class PlatformAccountDiscoveryResult
+{
+    public bool Success { get; init; }
+    public bool Connected { get; init; }
+    public string? ErrorCode { get; init; }
+    public string? Message { get; init; }
+    public IReadOnlyList<CanonicalDiscoveredAccount> Accounts { get; init; } = Array.Empty<CanonicalDiscoveredAccount>();
+}
+
+/// <summary>Platform-independent outcome of validating and associating a discovered ad account with a Dashboard Client.</summary>
+public sealed class PlatformAccountSelectionResult
+{
+    public bool Success { get; init; }
+    public string? ErrorCode { get; init; }
+    public string Message { get; init; } = null!;
+    public int? PlatformId { get; init; }
+    public int ClientId { get; init; }
+    public string? ClientName { get; init; }
+    public string? ExternalId { get; init; }
+    public string? ExternalAccountId { get; init; }
+    public string? FormattedAccountId { get; init; }
+    public string? AccountName { get; init; }
+    public string? ManagerAccountId { get; init; }
+    public string? Currency { get; init; }
+    public string? TimeZone { get; init; }
+    public string? Status { get; init; }
+    public int? OAuthConnectionId { get; init; }
+    public DateTimeOffset? LastSyncedAt { get; init; }
+    public DateTimeOffset? LastBackfillAt { get; init; }
+
+    public static PlatformAccountSelectionResult Fail(int clientId, string errorCode, string message) =>
+        new() { Success = false, ClientId = clientId, ErrorCode = errorCode, Message = message };
+}

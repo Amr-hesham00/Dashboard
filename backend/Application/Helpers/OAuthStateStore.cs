@@ -3,7 +3,7 @@ using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
-namespace Dashboard.Application.Services;
+namespace Dashboard.Application.Helpers;
 
 /// <summary>
 /// In-memory, server-side store of pending OAuth authorization transactions across platforms.

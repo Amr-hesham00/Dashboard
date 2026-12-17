@@ -1,4 +1,5 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Domain.Entities;
@@ -121,7 +122,7 @@ public class ClientService : IClientService
 
         var effectiveExternalId = !string.IsNullOrWhiteSpace(client.ExternalId)
             ? client.ExternalId
-            : (googlePlatform != null ? GoogleAdsService.FormatCustomerId(googlePlatform.ExternalAccountId!) : null);
+            : (googlePlatform != null ? FormatGoogleCustomerId(googlePlatform.ExternalAccountId!) : null);
 
         return new ClientDTO
         {
@@ -424,7 +425,7 @@ public class ClientService : IClientService
 
             var effectiveExternalId = !string.IsNullOrWhiteSpace(client.ExternalId)
                 ? client.ExternalId
-                : (googlePlatform != null ? GoogleAdsService.FormatCustomerId(googlePlatform.ExternalAccountId!) : null);
+                : (googlePlatform != null ? FormatGoogleCustomerId(googlePlatform.ExternalAccountId!) : null);
 
             rows.Add(new ManagerClientsTable
             {
@@ -477,4 +478,11 @@ public class ClientService : IClientService
         return rate;
     }
 
+    private static string FormatGoogleCustomerId(string customerId)
+    {
+        var digits = new string(customerId.Trim().Where(c => c is not ('-' or ' ')).ToArray());
+        return digits.Length == 10 && digits.All(char.IsAsciiDigit)
+            ? $"{digits[..3]}-{digits[3..6]}-{digits[6..]}"
+            : customerId;
+    }
 }

@@ -49,4 +49,18 @@ public interface IPlatformConnectionService
         string userId,
         int clientId,
         CancellationToken cancellationToken = default);
+
+    Task<PlatformAccountDiscoveryResult> DiscoverAccessibleAccountsAsync(
+        PlatformType platformType,
+        string userId,
+        CancellationToken cancellationToken = default);
+
+    Task<PlatformAccountSelectionResult> SelectAndAssociateAccountAsync(
+        PlatformType platformType,
+        string userId,
+        int clientId,
+        string rawAccountId,
+        CancellationToken cancellationToken = default);
+
+    string FormatAccountId(PlatformType platformType, string accountId);
 }

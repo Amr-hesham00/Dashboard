@@ -1,4 +1,5 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
@@ -99,94 +100,6 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         return new AppDbContext(options);
     }
 
-    private sealed class Phase5TestableGoogleAdsService : GoogleAdsService
-    {
-        public Func<string, GoogleAdsAccountDetailsDto?> QueryAccountDetailsFunc { get; set; } =
-            customerId => new GoogleAdsAccountDetailsDto
-            {
-                CustomerId = customerId,
-                DescriptiveName = $"Account {customerId}",
-                CurrencyCode = "SAR",
-                TimeZone = "UTC"
-            };
-
-        public Func<string, IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsFunc { get; set; } =
-            _ => new List<GoogleAdsCampaignRecordDto>
-            {
-                new() { ExternalId = "camp-search-1", Name = "Search Campaign", Status = CampaignStatus.Active, ChannelType = "SEARCH" }
-            };
-
-        public Func<string, IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsFunc { get; set; } =
-            _ => new List<GoogleAdsAdGroupRecordDto>
-            {
-                new() { ExternalId = "ag-1", CampaignExternalId = "camp-search-1", Name = "AdGroup 1", Status = AdSetStatus.Active }
-            };
-
-        public Func<string, IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsFunc { get; set; } =
-            _ => new List<GoogleAdsAdRecordDto>
-            {
-                new() { ExternalId = "ad-1", AdGroupExternalId = "ag-1", CampaignExternalId = "camp-search-1", Name = "Ad 1", Headline = "Headline 1", Status = AdStatus.Active }
-            };
-
-        public Func<string, DateOnly, DateOnly, Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>> QueryDailyMetricsFunc { get; set; } =
-            (_, start, end) =>
-            {
-                var rows = new List<GoogleAdsDailyMetricRecordDto>();
-                for (var d = start; d <= end; d = d.AddDays(1))
-                {
-                    rows.Add(new GoogleAdsDailyMetricRecordDto
-                    {
-                        AdExternalId = "ad-1",
-                        AdGroupExternalId = "ag-1",
-                        CampaignExternalId = "camp-search-1",
-                        Date = d,
-                        Impressions = 100,
-                        Clicks = 10,
-                        CostMicros = 15_000_000L,
-                        Conversions = 1,
-                        ConversionsValue = 50.0
-                    });
-                }
-                return Task.FromResult<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>(rows);
-            };
-
-        public List<(DateOnly StartDate, DateOnly EndDate)> RecordedAdMetricQueries { get; } = new();
-
-        public Phase5TestableGoogleAdsService(
-            IPlatformConnectionService connectionService,
-            IUnitOfWork unitOfWork,
-            IConfiguration configuration,
-            TimeProvider timeProvider,
-            ILogger<GoogleAdsService> logger)
-            : base(connectionService, unitOfWork, configuration, timeProvider, logger)
-        {
-        }
-
-        protected override Task<GoogleAdsAccountDetailsDto?> QueryAccountDetailsAsync(
-            string refreshToken, string? accessToken, string customerId, string? loginCustomerId, CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAccountDetailsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsAsync(
-            string refreshToken, string? accessToken, string customerId, string? loginCustomerId, CancellationToken cancellationToken) =>
-            Task.FromResult(QueryCampaignsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsAsync(
-            string refreshToken, string? accessToken, string customerId, string? loginCustomerId, CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdGroupsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsAsync(
-            string refreshToken, string? accessToken, string customerId, string? loginCustomerId, CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdsFunc(customerId));
-
-        protected override async Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>> QueryDailyMetricsAsync(
-            string refreshToken, string? accessToken, string customerId, string? loginCustomerId,
-            DateOnly startDate, DateOnly endDate, CancellationToken cancellationToken)
-        {
-            RecordedAdMetricQueries.Add((startDate, endDate));
-            return await QueryDailyMetricsFunc(customerId, startDate, endDate);
-        }
-    }
-
     private static HttpMessageHandler CreateTokenHandler()
     {
         var mockHttp = new Mock<HttpMessageHandler>();
@@ -207,7 +120,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         return mockHttp.Object;
     }
 
-    private (AppDbContext Db, UnitOfWork Uow, Phase5TestableGoogleAdsService Service) CreateRelationalScope()
+    private (AppDbContext Db, UnitOfWork Uow, TestGoogleAdsPlatformHarness Service) CreateRelationalScope()
     {
         var db = CreateDbContext();
         var uow = new UnitOfWork(
@@ -230,6 +143,49 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
             new AssetGroupRepo(db),
             new DailyAssetGroupMetricsRepo(db));
 
+        var service = new TestGoogleAdsPlatformHarness
+        {
+            QueryAccountDetailsFunc = customerId => new GoogleAdsAccountDetailsDto
+            {
+                CustomerId = customerId,
+                DescriptiveName = $"Account {customerId}",
+                CurrencyCode = "SAR",
+                TimeZone = "UTC"
+            },
+            QueryCampaignsFunc = _ => new List<GoogleAdsCampaignRecordDto>
+            {
+                new() { ExternalId = "camp-search-1", Name = "Search Campaign", Status = CampaignStatus.Active, ChannelType = "SEARCH" }
+            },
+            QueryAdGroupsFunc = _ => new List<GoogleAdsAdGroupRecordDto>
+            {
+                new() { ExternalId = "ag-1", CampaignExternalId = "camp-search-1", Name = "AdGroup 1", Status = AdSetStatus.Active }
+            },
+            QueryAdsFunc = _ => new List<GoogleAdsAdRecordDto>
+            {
+                new() { ExternalId = "ad-1", AdGroupExternalId = "ag-1", CampaignExternalId = "camp-search-1", Name = "Ad 1", Headline = "Headline 1", Status = AdStatus.Active }
+            },
+            QueryDailyMetricsFunc = (_, start, end) =>
+            {
+                var rows = new List<GoogleAdsDailyMetricRecordDto>();
+                for (var d = start; d <= end; d = d.AddDays(1))
+                {
+                    rows.Add(new GoogleAdsDailyMetricRecordDto
+                    {
+                        AdExternalId = "ad-1",
+                        AdGroupExternalId = "ag-1",
+                        CampaignExternalId = "camp-search-1",
+                        Date = d,
+                        Impressions = 100,
+                        Clicks = 10,
+                        CostMicros = 15_000_000L,
+                        Conversions = 1,
+                        ConversionsValue = 50.0
+                    });
+                }
+                return Task.FromResult<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>(rows);
+            }
+        };
+
         var googleAdapter = new GoogleOAuthAdapter(
             new HttpClient(CreateTokenHandler()),
             _configuration,
@@ -240,13 +196,9 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
             _dataProtectionProvider,
             _stateStore,
             _timeProvider,
-            Mock.Of<ILogger<PlatformConnectionService>>());
-        var service = new Phase5TestableGoogleAdsService(
-            connectionService,
-            uow,
-            _configuration,
-            _timeProvider,
-            Mock.Of<ILogger<GoogleAdsService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>(),
+            new IPlatformAdsService[] { service });
+        service.AttachServices(connectionService, uow, _timeProvider);
 
         return (db, uow, service);
     }
@@ -361,7 +313,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         var day0 = new DateOnly(2026, 6, 1);
 
         // Exactly 90 days since last sync -> NO unrecovered gap, full range recovered
-        var at90 = GoogleAdsService.CalculateSyncWindowPlan(
+        var at90 = SyncWindowPlanner.CalculateSyncWindowPlan(
             accountToday: day0.AddDays(90),
             lastSyncDate: day0,
             isBackfillDue: true,
@@ -371,7 +323,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         Assert.Empty(at90.PendingUnrecoveredGaps);
 
         // 91 days since last sync -> 90 days recovered, 1 day gap
-        var at91 = GoogleAdsService.CalculateSyncWindowPlan(
+        var at91 = SyncWindowPlanner.CalculateSyncWindowPlan(
             accountToday: day0.AddDays(91),
             lastSyncDate: day0,
             isBackfillDue: true,
@@ -382,7 +334,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         Assert.Equal((day0.AddDays(1), day0.AddDays(1)), gap91);
 
         // 150 days since last sync -> 90 days recovered (Day 61..150), 60 days gap (Day 1..60)
-        var at150 = GoogleAdsService.CalculateSyncWindowPlan(
+        var at150 = SyncWindowPlanner.CalculateSyncWindowPlan(
             accountToday: day0.AddDays(150),
             lastSyncDate: day0,
             isBackfillDue: true,
@@ -462,7 +414,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
                 .Where(m => m.Ad.Adset.Campaign.PlatformId == platform.Id)
                 .MinAsync(m => m.Date);
             Assert.True(oldestStoredDate < expectedRecoveryStart);
-            Assert.Equal(GoogleAdsService.GetInitialSyncStartDate(day0), oldestStoredDate);
+            Assert.Equal(SyncWindowPlanner.GetInitialSyncStartDate(day0), oldestStoredDate);
 
             // PlatformService also exposes the gap DTO
             var platformService = new PlatformService(new UnitOfWork(
@@ -492,7 +444,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
         _timeProvider.Advance(TimeSpan.FromDays(150));
         var attempt1Today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime); // 2026-10-29
         var attempt1RecoveryStart = attempt1Today.AddDays(-89); // 2026-08-01
-        var attempt1Chunks = GoogleAdsService.BuildDateChunks(attempt1RecoveryStart, attempt1Today);
+        var attempt1Chunks = SyncWindowPlanner.BuildDateChunks(attempt1RecoveryStart, attempt1Today);
         var failChunk = attempt1Chunks[4]; // fail on 5th chunk (4 chunks = 28 days persisted)
 
         // Act 1: Partial failure on chunk 5
@@ -583,7 +535,7 @@ public sealed class GoogleAdsPhase5LongInactivityTests : IAsyncLifetime
 
         // Advance 80 days (within 90-day limit): sync starts for Day 0..Day 80, commits chunks 1..5 (Day 0..Day 34), then fails
         _timeProvider.Advance(TimeSpan.FromDays(80));
-        var day80Chunks = GoogleAdsService.BuildDateChunks(day0, day0.AddDays(80));
+        var day80Chunks = SyncWindowPlanner.BuildDateChunks(day0, day0.AddDays(80));
         var failChunk = day80Chunks[5]; // fails on chunk 6; chunks 1..5 (35 days: Day 0..Day 34) commit
 
         var (db1, uow1, service1) = CreateRelationalScope();

@@ -1,6 +1,6 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces.Services;
-using Dashboard.Application.Services;
 using Dashboard.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -14,14 +14,14 @@ namespace Dashboard.API.Controllers;
 public class GoogleAdsController : ControllerBase
 {
     private readonly IPlatformConnectionService _connectionService;
-    private readonly IGoogleAdsService? _googleAdsService;
+    private readonly IPlatformSyncService? _syncService;
 
     public GoogleAdsController(
         IPlatformConnectionService connectionService,
-        IGoogleAdsService? googleAdsService = null)
+        IPlatformSyncService? syncService = null)
     {
         _connectionService = connectionService;
-        _googleAdsService = googleAdsService;
+        _syncService = syncService;
     }
 
     /// <summary>
@@ -99,8 +99,8 @@ public class GoogleAdsController : ControllerBase
         return Redirect($"{clientsRedirectUrl}?googleAuth=error&errorCode={safeCode}&message={errorMsg}");
     }
 
+    //------------------------------------------------------------------
 
-    //------------------------------------------------------------------ 
     /// <summary>
     /// Returns the authenticated user's Google Ads OAuth connection status and linked client accounts.
     /// </summary>
@@ -113,16 +113,49 @@ public class GoogleAdsController : ControllerBase
             return Unauthorized(new { message = "User identity not found in token." });
         }
 
-        if (_googleAdsService is null)
+        var connection = await _connectionService.GetConnectionAsync(PlatformType.GoogleAds, userId, cancellationToken);
+        if (connection is null)
         {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
+            return Ok(new GoogleAdsConnectionStatusDto { Connected = false });
         }
 
-        var status = await _googleAdsService.GetConnectionStatusAsync(userId, cancellationToken);
-        return Ok(status);
+        var linkedPlatforms = await _connectionService.GetLinkedPlatformsAsync(PlatformType.GoogleAds, userId, cancellationToken);
+        var linkedDtos = linkedPlatforms
+            .Select(p =>
+            {
+                var formattedCustomerId = _connectionService.FormatAccountId(PlatformType.GoogleAds, p.ExternalAccountId!);
+                return new GoogleAdsAccountAssociationDto
+                {
+                    PlatformId = p.Id,
+                    ClientId = p.ClientId,
+                    ClientName = p.Client?.CompanyName ?? $"Client #{p.ClientId}",
+                    ExternalId = p.Client?.ExternalId ?? formattedCustomerId,
+                    CustomerId = p.ExternalAccountId!,
+                    FormattedCustomerId = formattedCustomerId,
+                    AccountName = !string.IsNullOrWhiteSpace(p.AccountName)
+                        ? p.AccountName!
+                        : $"Google Ads Account ({formattedCustomerId})",
+                    LoginCustomerId = p.ManagerAccountId,
+                    Currency = p.Currency.ToString(),
+                    TimeZone = p.TimeZone,
+                    Status = p.Status.ToString(),
+                    GoogleAdsConnectionId = p.OAuthConnectionId ?? connection.Id,
+                    LastSyncedAt = p.LastSyncedAt,
+                    LastBackfillAt = p.LastBackfillAt
+                };
+            })
+            .ToList();
+
+        return Ok(new GoogleAdsConnectionStatusDto
+        {
+            Connected = true,
+            ConnectedAt = connection.CreatedAt,
+            UpdatedAt = connection.UpdatedAt,
+            LinkedAccounts = linkedDtos
+        });
     }
 
-    //------------------------------------------------------------------ 
+    //------------------------------------------------------------------
 
     /// <summary>
     /// Discovers all Google Ads accounts accessible to the authenticated user's stored Google OAuth connection.
@@ -136,32 +169,45 @@ public class GoogleAdsController : ControllerBase
             return Unauthorized(new { message = "User identity not found in token." });
         }
 
-        if (_googleAdsService is null)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
-        }
-
-        var result = await _googleAdsService.DiscoverAccessibleAccountsAsync(userId, cancellationToken);
-        if (!result.Success)
+        var discovery = await _connectionService.DiscoverAccessibleAccountsAsync(PlatformType.GoogleAds, userId, cancellationToken);
+        if (!discovery.Success)
         {
             var errorPayload = new
             {
-                message = result.Message ?? GoogleOAuthErrorCodes.GetUserMessage(
-                    result.ErrorCode,
+                message = discovery.Message ?? GoogleOAuthErrorCodes.GetUserMessage(
+                    discovery.ErrorCode,
                     "Couldn't retrieve your Google Ads accounts. Please try again."),
-                errorCode = result.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed,
-                connected = result.Connected
+                errorCode = discovery.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed,
+                connected = discovery.Connected
             };
 
-            return result.ErrorCode == GoogleOAuthErrorCodes.NotConnected
+            return discovery.ErrorCode == GoogleOAuthErrorCodes.NotConnected
                 ? NotFound(errorPayload)
                 : BadRequest(errorPayload);
         }
 
+        var result = new GoogleAdsDiscoveryResultDto
+        {
+            Success = true,
+            Connected = discovery.Connected,
+            Accounts = discovery.Accounts.Select(a => new GoogleAdsCustomerAccountDto
+            {
+                CustomerId = a.ExternalAccountId,
+                FormattedCustomerId = a.FormattedAccountId,
+                DescriptiveName = a.AccountName,
+                IsManager = a.IsManager,
+                CurrencyCode = a.CurrencyCode,
+                ManagerCustomerId = a.ManagerAccountId,
+                Level = a.Level,
+                AssociatedClientId = a.AssociatedClientId,
+                AssociatedClientName = a.AssociatedClientName
+            }).ToList()
+        };
+
         return Ok(result);
     }
 
-    //------------------------------------------------------------------ 
+    //------------------------------------------------------------------
 
     /// <summary>
     /// Associates a selected Google Ads Advertiser account with an existing Dashboard Client.
@@ -184,37 +230,52 @@ public class GoogleAdsController : ControllerBase
             return BadRequest(ModelState);
         }
 
-        if (_googleAdsService is null)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
-        }
-
-        var result = await _googleAdsService.AssociateAccountWithClientAsync(
+        var selection = await _connectionService.SelectAndAssociateAccountAsync(
+            PlatformType.GoogleAds,
             userId,
-            request,
+            request.ClientId,
+            request.CustomerId,
             cancellationToken);
 
-        if (!result.Success)
+        if (!selection.Success || !selection.PlatformId.HasValue)
         {
-            return result.ErrorCode switch
+            return selection.ErrorCode switch
             {
                 GoogleOAuthErrorCodes.ClientNotFound or GoogleOAuthErrorCodes.NotConnected =>
-                    NotFound(new { message = result.Message, errorCode = result.ErrorCode }),
+                    NotFound(new { message = selection.Message, errorCode = selection.ErrorCode }),
 
                 GoogleOAuthErrorCodes.UnauthorizedClient or GoogleOAuthErrorCodes.UnauthorizedCustomerAccount =>
-                    StatusCode(StatusCodes.Status403Forbidden, new { message = result.Message, errorCode = result.ErrorCode }),
+                    StatusCode(StatusCodes.Status403Forbidden, new { message = selection.Message, errorCode = selection.ErrorCode }),
 
                 GoogleOAuthErrorCodes.CustomerAlreadyLinked or GoogleOAuthErrorCodes.AccountAssociationImmutable =>
-                    Conflict(new { message = result.Message, errorCode = result.ErrorCode }),
+                    Conflict(new { message = selection.Message, errorCode = selection.ErrorCode }),
 
-                _ => BadRequest(new { message = result.Message, errorCode = result.ErrorCode })
+                _ => BadRequest(new { message = selection.Message, errorCode = selection.ErrorCode })
             };
         }
 
-        return Ok(result);
+        var associationDto = new GoogleAdsAccountAssociationDto
+        {
+            PlatformId = selection.PlatformId.Value,
+            ClientId = selection.ClientId,
+            ClientName = selection.ClientName ?? $"Client #{selection.ClientId}",
+            ExternalId = selection.ExternalId,
+            CustomerId = selection.ExternalAccountId!,
+            FormattedCustomerId = selection.FormattedAccountId!,
+            AccountName = selection.AccountName!,
+            LoginCustomerId = selection.ManagerAccountId,
+            Currency = selection.Currency ?? string.Empty,
+            TimeZone = selection.TimeZone,
+            Status = selection.Status ?? PlatformStatus.Connected.ToString(),
+            GoogleAdsConnectionId = selection.OAuthConnectionId ?? 0,
+            LastSyncedAt = selection.LastSyncedAt,
+            LastBackfillAt = selection.LastBackfillAt
+        };
+
+        return Ok(SelectGoogleAdsAccountResultDto.Ok(associationDto));
     }
 
-    //------------------------------------------------------------------ 
+    //------------------------------------------------------------------
 
     /// <summary>
     /// Synchronizes one specified Google Ads platform belonging to the specified Dashboard client.
@@ -226,12 +287,12 @@ public class GoogleAdsController : ControllerBase
         [FromRoute] int platformId,
         CancellationToken cancellationToken = default)
     {
-        if (_googleAdsService is null)
+        if (_syncService is null)
         {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads synchronization service is not available." });
         }
 
-        var result = await _googleAdsService.SynchronizePlatformAsync(clientId, platformId, cancellationToken);
+        var result = await _syncService.SynchronizePlatformAsync(clientId, platformId, PlatformType.GoogleAds, cancellationToken);
         if (!result.Success)
         {
             return result.ErrorCode switch
@@ -254,12 +315,12 @@ public class GoogleAdsController : ControllerBase
         [FromRoute] int platformId,
         CancellationToken cancellationToken = default)
     {
-        if (_googleAdsService is null)
+        if (_syncService is null)
         {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads synchronization service is not available." });
         }
 
-        var result = await _googleAdsService.SynchronizePlatformAsync(platformId, cancellationToken);
+        var result = await _syncService.SynchronizePlatformAsync(0, platformId, PlatformType.GoogleAds, cancellationToken);
         if (!result.Success)
         {
             return result.ErrorCode switch
@@ -274,7 +335,7 @@ public class GoogleAdsController : ControllerBase
         return Ok(result);
     }
 
-    //------------------------------------------------------------------ 
+    //------------------------------------------------------------------
 
     /// <summary>
     /// Disconnects (deactivates) only the specified Dashboard Client's Google Ads account association.
@@ -292,34 +353,33 @@ public class GoogleAdsController : ControllerBase
             return Unauthorized(new { message = "User identity not found in token." });
         }
 
-        if (_googleAdsService is null)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Google Ads service is not available." });
-        }
-
-        var result = await _googleAdsService.DisconnectClientAccountAsync(
+        var disconnect = await _connectionService.DisconnectClientAccountAsync(
+            PlatformType.GoogleAds,
             userId,
             clientId,
             cancellationToken);
 
-        if (!result.Success)
+        if (!disconnect.Success)
         {
-            return result.ErrorCode switch
+            return disconnect.ErrorCode switch
             {
                 GoogleOAuthErrorCodes.ClientNotFound =>
-                    NotFound(new { message = result.Message, errorCode = result.ErrorCode }),
+                    NotFound(new { message = disconnect.Message, errorCode = disconnect.ErrorCode }),
 
                 GoogleOAuthErrorCodes.UnauthorizedClient =>
-                    StatusCode(StatusCodes.Status403Forbidden, new { message = result.Message, errorCode = result.ErrorCode }),
+                    StatusCode(StatusCodes.Status403Forbidden, new { message = disconnect.Message, errorCode = disconnect.ErrorCode }),
 
-                _ => BadRequest(new { message = result.Message, errorCode = result.ErrorCode })
+                _ => BadRequest(new { message = disconnect.Message, errorCode = disconnect.ErrorCode })
             };
         }
 
-        return Ok(result);
+        var message = (disconnect.Message ?? $"Google Ads account disconnected from client #{clientId}.")
+            .Replace("GoogleAds ", "Google Ads ", StringComparison.Ordinal);
+
+        return Ok(DisconnectGoogleAdsClientResultDto.Ok(disconnect.ClientId, message));
     }
 
-    //------------------------------------------------------------------ 
+    //------------------------------------------------------------------
 
     /// <summary>
     /// Disconnects the authenticated Dashboard user's Google Ads OAuth connection,
@@ -350,8 +410,6 @@ public class GoogleAdsController : ControllerBase
             connected = false
         });
     }
-
-
 
     private static string GetErrorMessage(string? errorCode) =>
         GoogleOAuthErrorCodes.GetUserMessage(

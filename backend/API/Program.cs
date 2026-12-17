@@ -1,9 +1,11 @@
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Repositories;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.Ads;
 using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Dashboard.Infrastructure.Workers;
@@ -72,9 +74,12 @@ builder.Services.AddHttpClient<GoogleOAuthAdapter>();
 builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, GoogleOAuthAdapter>(
     PlatformType.GoogleAds,
     (sp, _) => sp.GetRequiredService<GoogleOAuthAdapter>());
+
+builder.Services.AddKeyedScoped<IPlatformAdsService, GoogleAdsService>(
+    PlatformType.GoogleAds);
 builder.Services.AddScoped<IPlatformConnectionService, PlatformConnectionService>();
 builder.Services.AddScoped<PlatformSyncPersister>();
-builder.Services.AddScoped<IGoogleAdsService, GoogleAdsService>();
+builder.Services.AddScoped<IPlatformSyncService, PlatformSyncService>();
 #endregion
 //-----------------------------------DbContext, Identity------------------------------------
 builder.Services.AddDbContext<AppDbContext>(

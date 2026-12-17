@@ -1,4 +1,5 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
@@ -14,39 +15,29 @@ namespace Dashboard.Tests;
 public class Phase1SyncExtractionTests
 {
     [Fact]
-    public void GoogleAdsService_StaticWindowHelpers_ForwardToSyncWindowPlannerIdentically()
+    public void SyncWindowPlanner_DefaultPolicy_CalculatesReportingDateInitialRangePlanAndChunks()
     {
         var timestamp = new DateTimeOffset(2026, 12, 2, 22, 30, 0, TimeSpan.Zero);
-        var accountToday = GoogleAdsService.GetAccountReportingDate(timestamp, "Asia/Riyadh");
-        Assert.Equal(SyncWindowPlanner.GetAccountReportingDate(timestamp, "Asia/Riyadh"), accountToday);
+        var accountToday = SyncWindowPlanner.GetAccountReportingDate(timestamp, "Asia/Riyadh");
         Assert.Equal(new DateOnly(2026, 12, 3), accountToday);
 
-        var initialStart = GoogleAdsService.GetInitialSyncStartDate(accountToday);
-        Assert.Equal(SyncWindowPlanner.GetInitialSyncStartDate(accountToday), initialStart);
+        var initialStart = SyncWindowPlanner.GetInitialSyncStartDate(accountToday);
+        Assert.Equal(new DateOnly(2026, 6, 4), initialStart);
 
-        var plan1 = GoogleAdsService.CalculateSyncWindowPlan(
+        var plan = SyncWindowPlanner.CalculateSyncWindowPlan(
             accountToday,
             lastSyncDate: new DateOnly(2026, 8, 1),
             isBackfillDue: true,
             checkpointRangeStart: null,
             checkpointLastCompletedEnd: null);
-        var plan2 = SyncWindowPlanner.CalculateSyncWindowPlan(
-            accountToday,
-            lastSyncDate: new DateOnly(2026, 8, 1),
-            isBackfillDue: true,
-            checkpointRangeStart: null,
-            checkpointLastCompletedEnd: null);
-        Assert.Equal(plan2.StartDate, plan1.StartDate);
-        Assert.Equal(plan2.EffectiveRangeStart, plan1.EffectiveRangeStart);
-        Assert.Equal(plan2.ResumeStartDate, plan1.ResumeStartDate);
-        Assert.Equal(plan2.EndDate, plan1.EndDate);
-        Assert.Equal(plan2.UsedValidCheckpoint, plan1.UsedValidCheckpoint);
-        Assert.Equal(plan2.ShouldResetCheckpoint, plan1.ShouldResetCheckpoint);
-        Assert.Equal(plan2.PendingUnrecoveredGaps, plan1.PendingUnrecoveredGaps);
+        Assert.Equal(new DateOnly(2026, 9, 5), plan.StartDate);
+        Assert.Equal(new DateOnly(2026, 12, 3), plan.EndDate);
+        Assert.Single(plan.PendingUnrecoveredGaps);
 
-        var chunks1 = GoogleAdsService.BuildDateChunks(initialStart, accountToday);
-        var chunks2 = SyncWindowPlanner.BuildDateChunks(initialStart, accountToday);
-        Assert.Equal(chunks2, chunks1);
+        var chunks = SyncWindowPlanner.BuildDateChunks(initialStart, accountToday);
+        Assert.NotEmpty(chunks);
+        Assert.Equal(initialStart, chunks[0].StartDate);
+        Assert.Equal(accountToday, chunks[^1].EndDate);
     }
 
     [Fact]

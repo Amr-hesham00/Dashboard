@@ -3,7 +3,7 @@ using Dashboard.Application.Interfaces;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 
-namespace Dashboard.Application.Services;
+namespace Dashboard.Application.Helpers;
 
 /// <summary>
 /// Persists canonical platform synchronization metadata, campaign hierarchy,
