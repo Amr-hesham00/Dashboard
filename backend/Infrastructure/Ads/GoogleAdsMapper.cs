@@ -21,7 +21,8 @@ public static class GoogleAdsMapper
             customer_client.manager,
             customer_client.level,
             customer_client.currency_code,
-            customer_client.status
+            customer_client.status,
+            customer_client.test_account
         FROM customer_client
         WHERE customer_client.level <= 1
           AND customer_client.manager = FALSE

@@ -634,10 +634,10 @@ export default function ClientDetailsPage() {
 
   // ─── Platform Connection State ──────────────────────────────────
   const getDefaultPlatforms = () => ({
-    meta: { connected: true, accountId: 'act_948291048', lastSync: null, lastSyncedAt: null },
-    google: { connected: true, accountId: '839-201-9482', lastSync: null, lastSyncedAt: null },
-    snapchat: { connected: true, accountId: 'org_snap_88291', lastSync: null, lastSyncedAt: null },
-    tiktok: { connected: true, accountId: 'tt_adv_7194819', lastSync: null, lastSyncedAt: null },
+    meta: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    google: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    snapchat: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    tiktok: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
   });
 
   const overviewSyncStorageKey = `client_overview_sync_${id}`;
@@ -720,22 +720,37 @@ export default function ClientDetailsPage() {
             platforms: normalized.platforms?.length ? normalized.platforms : (prev?.platforms || []),
           }));
 
-          if (Array.isArray(normalized.platforms) && normalized.platforms.length > 0) {
+          if (Array.isArray(normalized.platforms)) {
             setPlatformsState((prev) => {
-              const next = { ...prev };
+              const next = {
+                meta: { ...(prev?.meta || {}), connected: false, accountId: '' },
+                google: { ...(prev?.google || {}), connected: false, accountId: '' },
+                snapchat: { ...(prev?.snapchat || {}), connected: false, accountId: '' },
+                tiktok: { ...(prev?.tiktok || {}), connected: false, accountId: '' },
+              };
+              const seenConnectedKeys = new Set();
               normalized.platforms.forEach((p) => {
                 const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
                 if (k) {
                   const current = next[k] || {};
+                  const serverConnected = p.connected !== undefined ? Boolean(p.connected) : (p.status === 'Connected');
+                  // Don't let an orphaned NotConnected duplicate row overwrite a Connected row for the same platform
+                  if (!serverConnected && seenConnectedKeys.has(k)) {
+                    return;
+                  }
+                  if (serverConnected) {
+                    seenConnectedKeys.add(k);
+                  }
                   next[k] = {
                     ...current,
-                    connected: p.connected !== undefined ? p.connected : (p.status === 'Connected'),
+                    connected: serverConnected,
                     accountId: p.accountId || current.accountId,
                     lastSyncedAt: p.lastSyncedAt || current.lastSyncedAt || null,
                     lastSyncDate: p.lastSyncedAt ? new Date(p.lastSyncedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : current.lastSyncDate,
                   };
                 }
               });
+              try { localStorage.setItem(platformsStorageKey, JSON.stringify(next)); } catch { }
               return next;
             });
           }
@@ -1152,11 +1167,36 @@ export default function ClientDetailsPage() {
           const row = overviewPlatformRowsRef.current.find((r) => mapPlatformTypeToKey(r.platformName ?? r.platformType) === 'google');
           if (row) platformId = row.platformId;
         }
-        if (platformId) {
-          const syncRes = await syncIntegrationPlatformApi('google-ads', id, platformId);
-          if (syncRes?.lastSyncedAt) {
-            syncTimeIso = syncRes.lastSyncedAt;
-          }
+        if (!platformId || !platformRecord) {
+          currentClient = await loadSharedClientInfo(id);
+          platformRecord = currentClient?.platforms?.find((p) => {
+            const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
+            return k === 'google';
+          });
+          platformId = platformRecord?.id ?? platformRecord?.platformId ?? platformId;
+        }
+        const isGoogleConnected = platformRecord
+          ? (platformRecord.connected !== undefined ? Boolean(platformRecord.connected) : platformRecord.status === 'Connected')
+          : false;
+        if (!platformId || !isGoogleConnected) {
+          setPlatformsState((prev) => {
+            const updated = {
+              ...prev,
+              google: {
+                ...(prev.google || {}),
+                connected: false,
+                accountId: platformRecord?.accountId || '',
+              },
+            };
+            try { localStorage.setItem(platformsStorageKey, JSON.stringify(updated)); } catch { }
+            return updated;
+          });
+          showToast('Google Ads is not connected for this client. Connect a Google Ads account first.', 'warning', 4500);
+          return;
+        }
+        const syncRes = await syncIntegrationPlatformApi('google-ads', id, platformId);
+        if (syncRes?.lastSyncedAt) {
+          syncTimeIso = syncRes.lastSyncedAt;
         }
       }
       await loadPlatformData(platformKey, true);
@@ -1169,7 +1209,7 @@ export default function ClientDetailsPage() {
           ...prev,
           [platformKey]: {
             ...current,
-            connected: true,
+            connected: platformKey === 'google' ? true : Boolean(current.connected),
             lastSyncedAt: syncTimestamp,
             lastSync: now,
             lastSyncDate: nowDate,
@@ -3635,7 +3675,7 @@ export default function ClientDetailsPage() {
             platformKey={activeTab}
             isLoading={!!platformTabState[activeTab]?.loading}
             errorMessage={platformTabState[activeTab]?.error}
-            connectionState={platformsState[activeTab] || { connected: true, accountId: 'act_948291048', lastSync: '10m ago', lastSyncDate: 'Aug 18, 2026, 04:30 PM' }}
+            connectionState={platformsState[activeTab] || { connected: false, accountId: '', lastSync: null, lastSyncDate: null }}
             onReconnect={() => handleReconnectPlatform(activeTab)}
             onRefresh={() => handleRefreshPlatform(activeTab)}
             isRefreshing={!!platformRefreshing[activeTab]}
@@ -4478,9 +4518,9 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
               type="button"
               className="btn btn-sm btn-primary d-inline-flex align-items-center gap-2 px-3 py-1.5 rounded-2 shadow-sm fw-semibold"
               onClick={onRefresh}
-              disabled={isRefreshing}
-              title={`Refresh ${platform.label} data`}
-              aria-label={`Refresh ${platform.label} data`}
+              disabled={isRefreshing || !isConnected}
+              title={!isConnected ? `${platform.label || platformKey} is not connected for this client` : `Refresh ${platform.label || platformKey} data`}
+              aria-label={`Refresh ${platform.label || platformKey} data`}
             >
               <IconRefresh spinning={isRefreshing} />
               <span>{isRefreshing ? 'Syncing...' : `Refresh ${platform.label ? platform.label.replace(/\s+Ads$/i, '') : ''}`}</span>
