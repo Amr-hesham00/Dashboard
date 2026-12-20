@@ -99,10 +99,10 @@ public static class GoogleOAuthErrorCodes
     public const string AuthorizationFailed = OAuthErrorCodes.AuthorizationFailed;
 
     // Account discovery & selection errors
-    public const string DiscoveryFailed = "discovery_failed";
-    public const string InvalidCustomerId = "invalid_customer_id";
-    public const string UnauthorizedCustomerAccount = "unauthorized_customer_account";
-    public const string ManagerAccountNotAllowed = "manager_account_not_allowed";
+    public const string DiscoveryFailed = OAuthErrorCodes.DiscoveryFailed;
+    public const string InvalidCustomerId = OAuthErrorCodes.InvalidAccountId;
+    public const string UnauthorizedCustomerAccount = OAuthErrorCodes.UnauthorizedAccount;
+    public const string ManagerAccountNotAllowed = OAuthErrorCodes.ManagerAccountNotAllowed;
     public const string ClientNotFound = OAuthErrorCodes.ClientNotFound;
     public const string UnauthorizedClient = OAuthErrorCodes.UnauthorizedClient;
     public const string CustomerAlreadyLinked = OAuthErrorCodes.AccountAlreadyLinked;
@@ -110,10 +110,10 @@ public static class GoogleOAuthErrorCodes
     public const string UnsupportedCustomerCurrency = OAuthErrorCodes.UnsupportedCurrency;
 
     // Synchronization errors
-    public const string PlatformNotFound = "platform_not_found";
-    public const string PlatformNotConnected = "platform_not_connected";
-    public const string SyncAlreadyInProgress = "sync_in_progress";
-    public const string SyncFailed = "sync_failed";
+    public const string PlatformNotFound = OAuthErrorCodes.PlatformNotFound;
+    public const string PlatformNotConnected = OAuthErrorCodes.PlatformNotConnected;
+    public const string SyncAlreadyInProgress = OAuthErrorCodes.SyncAlreadyInProgress;
+    public const string SyncFailed = OAuthErrorCodes.SyncFailed;
 
     private static readonly HashSet<string> GoogleErrors = new(StringComparer.Ordinal)
     {

@@ -11,43 +11,10 @@ namespace Dashboard.API.Controllers;
 public class PlatformController : ControllerBase
 {
     private readonly IPlatformService _platformService;
-    private readonly IPlatformSyncService? _syncService;
 
-    public PlatformController(
-        IPlatformService platformService,
-        IPlatformSyncService? syncService = null)
+    public PlatformController(IPlatformService platformService)
     {
         _platformService = platformService;
-        _syncService = syncService;
-    }
-
-    /// <summary>
-    /// Refresh Platform: Synchronizes only the specified platform for its Dashboard client.
-    /// </summary>
-    [HttpPost("{id:int}/refresh")]
-    public async Task<IActionResult> RefreshPlatform(
-        int id,
-        [FromQuery] int? clientId,
-        CancellationToken cancellationToken = default)
-    {
-        if (_syncService is null)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Synchronization service is not available." });
-        }
-
-        var result = await _syncService.SynchronizePlatformAsync(clientId ?? 0, id, cancellationToken);
-        if (!result.Success)
-        {
-            return result.ErrorCode switch
-            {
-                GoogleOAuthErrorCodes.PlatformNotFound => NotFound(result),
-                GoogleOAuthErrorCodes.UnauthorizedClient => StatusCode(StatusCodes.Status403Forbidden, result),
-                GoogleOAuthErrorCodes.SyncAlreadyInProgress => Conflict(result),
-                _ => BadRequest(result)
-            };
-        }
-
-        return Ok(result);
     }
 
     [HttpGet]

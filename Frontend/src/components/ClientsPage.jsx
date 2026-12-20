@@ -16,14 +16,16 @@ import {
   invalidateClientsCache,
 } from '../api/clients';
 import {
-  connectGoogleAdsApi,
-  disconnectClientGoogleAdsApi,
-  disconnectGoogleAdsApi,
-  getGoogleAdsStatusApi,
-  getGoogleAdsAccountsApi,
-  selectGoogleAdsAccountApi,
-  syncGoogleAdsPlatformApi,
-} from '../api/googleAds';
+  connectIntegrationApi,
+  disconnectClientIntegrationApi,
+  disconnectIntegrationApi,
+  getIntegrationStatusApi,
+  getIntegrationAccountsApi,
+  selectIntegrationAccountApi,
+  syncIntegrationPlatformApi,
+} from '../api/integrations';
+
+const GOOGLE_ADS_PLATFORM = 'google-ads';
 const DEFAULT_CLIENT_TARGETS = {
   targetRoas: 4.0,
   targetCpa: 50.0,
@@ -231,10 +233,11 @@ export default function ClientsPage() {
       const linkedAssoc = googleStatus.linkedAccounts.find(
         (a) => String(a.clientId) === String(clientId)
       );
-      if (linkedAssoc?.customerId) {
+      const linkedAccountId = linkedAssoc?.externalAccountId || linkedAssoc?.customerId;
+      if (linkedAccountId) {
         map.google = {
           connected: true,
-          accountId: linkedAssoc.formattedCustomerId || linkedAssoc.customerId,
+          accountId: linkedAssoc.formattedAccountId || linkedAssoc.formattedCustomerId || linkedAccountId,
           accountName: linkedAssoc.accountName || map.google.accountName || '',
         };
       }
@@ -539,13 +542,19 @@ export default function ClientsPage() {
   useEffect(() => {
     const clientsPromise = loadData();
 
-    // Check for Google OAuth callback redirect parameters
+    // Check for OAuth callback redirect parameters (generic ?auth=&platform= and legacy ?googleAuth=)
     const searchParams = new URLSearchParams(window.location.search);
-    const googleAuth = searchParams.get('googleAuth');
+    const genericAuth = searchParams.get('auth');
+    const authPlatform = (searchParams.get('platform') || '').toLowerCase();
+    const googleAuth =
+      searchParams.get('googleAuth') ||
+      (genericAuth && (!authPlatform || authPlatform === GOOGLE_ADS_PLATFORM || authPlatform === 'googleads')
+        ? genericAuth
+        : null);
     const errorCode = searchParams.get('errorCode');
     const callbackMessage = searchParams.get('message');
 
-    getGoogleAdsStatusApi()
+    getIntegrationStatusApi(GOOGLE_ADS_PLATFORM)
       .then((status) => {
         if (status) {
           setGoogleStatus({
@@ -819,17 +828,17 @@ export default function ClientsPage() {
     const lockedCustomerId = (existingGooglePlat?.accountId || '').replace(/-/g, '');
 
     try {
-      const discovery = await getGoogleAdsAccountsApi();
+      const discovery = await getIntegrationAccountsApi(GOOGLE_ADS_PLATFORM);
       const accountsList = discovery?.accounts || [];
       setGoogleAccounts(accountsList);
       setGoogleStatus((prev) => ({ ...prev, connected: true }));
 
       if (lockedCustomerId) {
         const originalAccount = accountsList.find(
-          (a) => !a.isManager && a.canSelect !== false && a.customerId === lockedCustomerId
+          (a) => !a.isManager && a.canSelect !== false && (a.externalAccountId || a.customerId) === lockedCustomerId
         );
         if (originalAccount) {
-          setSelectedGoogleCustomerId(originalAccount.customerId);
+          setSelectedGoogleCustomerId(originalAccount.externalAccountId || originalAccount.customerId);
         } else {
           setSelectedGoogleCustomerId('');
           setGoogleAccountsError(
@@ -849,7 +858,7 @@ export default function ClientsPage() {
           firstUnlinkedAdvertiser ||
           accountsList.find((a) => !a.isManager && a.canSelect !== false);
         if (firstAdvertiser) {
-          setSelectedGoogleCustomerId(firstAdvertiser.customerId);
+          setSelectedGoogleCustomerId(firstAdvertiser.externalAccountId || firstAdvertiser.customerId);
         }
       }
     } catch (err) {
@@ -871,7 +880,9 @@ export default function ClientsPage() {
       return;
     }
 
-    const chosenAccount = googleAccounts.find((a) => a.customerId === selectedGoogleCustomerId);
+    const chosenAccount = googleAccounts.find(
+      (a) => (a.externalAccountId || a.customerId) === selectedGoogleCustomerId
+    );
     if (chosenAccount?.isManager) {
       setGoogleAccountsError('Manager (MCC) accounts cannot be selected as an advertising client. Please select an Advertiser account.');
       return;
@@ -888,7 +899,9 @@ export default function ClientsPage() {
       (a) => String(a.clientId) === String(selectedGoogleClientId)
     );
     const existingAccountId =
+      existingLinkedAssoc?.formattedAccountId ||
       existingLinkedAssoc?.formattedCustomerId ||
+      existingLinkedAssoc?.externalAccountId ||
       existingLinkedAssoc?.customerId ||
       existingGooglePlat?.accountId ||
       '';
@@ -909,8 +922,8 @@ export default function ClientsPage() {
       clientName: targetClientObj?.companyName || `Client #${selectedGoogleClientId}`,
       clientLogo: targetClientObj?.logo || null,
       customerId: selectedGoogleCustomerId,
-      formattedCustomerId: chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
-      accountName: chosenAccount?.descriptiveName || `Google Ads Account (${selectedGoogleCustomerId})`,
+      formattedCustomerId: chosenAccount?.formattedAccountId || chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
+      accountName: chosenAccount?.accountName || chosenAccount?.descriptiveName || `Google Ads Account (${selectedGoogleCustomerId})`,
       existingAccountId: null,
     });
   };
@@ -921,13 +934,14 @@ export default function ClientsPage() {
     setAssociatingGoogleAccount(true);
     setGoogleAccountsError('');
     try {
-      const result = await selectGoogleAdsAccountApi(
+      const result = await selectIntegrationAccountApi(
+        GOOGLE_ADS_PLATFORM,
         pendingGoogleConfirm.clientId,
         pendingGoogleConfirm.customerId
       );
       const assoc = result?.association;
       if (assoc?.platformId && assoc?.clientId) {
-        syncGoogleAdsPlatformApi(assoc.clientId, assoc.platformId).catch((e) => {
+        syncIntegrationPlatformApi(GOOGLE_ADS_PLATFORM, assoc.clientId, assoc.platformId).catch((e) => {
           console.warn('Initial Google Ads sync background error:', e);
           if (!e?.inProgress) {
             addToast(
@@ -940,20 +954,26 @@ export default function ClientsPage() {
       setPendingGoogleConfirm(null);
       setShowGoogleAccountsModal(false);
       await loadData();
-      const status = await getGoogleAdsStatusApi().catch(() => null);
+      const status = await getIntegrationStatusApi(GOOGLE_ADS_PLATFORM).catch(() => null);
       if (status) {
         setGoogleStatus({
           connected: Boolean(status.connected),
           linkedAccounts: status.linkedAccounts || [],
         });
       }
+      const assocFormattedId =
+        assoc?.formattedAccountId ||
+        assoc?.formattedCustomerId ||
+        assoc?.externalAccountId ||
+        assoc?.customerId ||
+        pendingGoogleConfirm.formattedCustomerId;
       if (connectClient && String(connectClient.id) === String(pendingGoogleConfirm.clientId)) {
         setPlatformsState((prev) => ({
           ...prev,
           google: {
             ...(prev.google || {}),
             connected: true,
-            accountId: assoc?.formattedCustomerId || assoc?.customerId || pendingGoogleConfirm.formattedCustomerId,
+            accountId: assocFormattedId,
             accountName: assoc?.accountName || pendingGoogleConfirm.accountName,
             lastSync: 'Connected',
             autoSync: true,
@@ -962,7 +982,7 @@ export default function ClientsPage() {
       }
       addToast(
         result?.message ||
-          `Google Ads account ${assoc?.formattedCustomerId || pendingGoogleConfirm.formattedCustomerId} associated with ${assoc?.clientName || pendingGoogleConfirm.clientName}!`,
+        `Google Ads account ${assocFormattedId} associated with ${assoc?.clientName || pendingGoogleConfirm.clientName}!`,
         'success'
       );
     } catch (err) {
@@ -990,7 +1010,7 @@ export default function ClientsPage() {
           sessionStorage.setItem('pending_google_client', JSON.stringify(targetClient));
         } catch { }
       }
-      const authUrl = await connectGoogleAdsApi();
+      const authUrl = await connectIntegrationApi(GOOGLE_ADS_PLATFORM);
       if (googleConnectAttemptRef.current !== attemptId) {
         return;
       }
@@ -1020,7 +1040,7 @@ export default function ClientsPage() {
   const handleDisconnectGoogleOAuth = async () => {
     setDisconnectingOAuth(true);
     try {
-      await disconnectGoogleAdsApi();
+      await disconnectIntegrationApi(GOOGLE_ADS_PLATFORM);
       setGoogleStatus({ connected: false, linkedAccounts: [] });
       await loadData();
       setShowDisconnectOAuthConfirm(false);
@@ -1050,9 +1070,9 @@ export default function ClientsPage() {
     setGoogleConnecting(true);
     setConnectingPlatform('google');
     try {
-      await disconnectClientGoogleAdsApi(clientId);
+      await disconnectClientIntegrationApi(GOOGLE_ADS_PLATFORM, clientId);
       await loadData();
-      const status = await getGoogleAdsStatusApi().catch(() => null);
+      const status = await getIntegrationStatusApi(GOOGLE_ADS_PLATFORM).catch(() => null);
       if (status) {
         setGoogleStatus({
           connected: Boolean(status.connected),
@@ -2292,13 +2312,16 @@ export default function ClientsPage() {
                             </div>
                           )}
                           {googleAccounts.map((acc) => {
-                            const isSelected = selectedGoogleCustomerId === acc.customerId;
-                            const isLockedOut = Boolean(lockedCustomerId && acc.customerId !== lockedCustomerId);
+                            const accountId = acc.externalAccountId || acc.customerId;
+                            const formattedAccountId = acc.formattedAccountId || acc.formattedCustomerId || accountId;
+                            const displayAccountName = acc.accountName || acc.descriptiveName || `Account ${formattedAccountId}`;
+                            const isSelected = selectedGoogleCustomerId === accountId;
+                            const isLockedOut = Boolean(lockedCustomerId && accountId !== lockedCustomerId);
                             return (
                               <div
-                                key={acc.customerId}
+                                key={accountId}
                                 onClick={() => {
-                                  if (!isLockedOut) setSelectedGoogleCustomerId(acc.customerId);
+                                  if (!isLockedOut) setSelectedGoogleCustomerId(accountId);
                                 }}
                                 className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
                                   ? 'border-primary bg-primary-subtle bg-opacity-10'
@@ -2321,12 +2344,12 @@ export default function ClientsPage() {
                                     checked={isSelected}
                                     disabled={isLockedOut}
                                     onChange={() => {
-                                      if (!isLockedOut) setSelectedGoogleCustomerId(acc.customerId);
+                                      if (!isLockedOut) setSelectedGoogleCustomerId(accountId);
                                     }}
                                   />
                                   <div className="text-truncate">
                                     <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
-                                      {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
+                                      {displayAccountName}
                                     </div>
                                     {acc.associatedClientName && (
                                       <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
@@ -2339,7 +2362,7 @@ export default function ClientsPage() {
                                   className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
                                   style={{ fontSize: '0.88rem' }}
                                 >
-                                  {acc.formattedCustomerId || acc.customerId}
+                                  {formattedAccountId}
                                 </span>
                               </div>
                             );

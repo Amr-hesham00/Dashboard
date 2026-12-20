@@ -164,7 +164,7 @@ public class GoogleOAuthTests
         // Arrange
         var handler = new Mock<HttpMessageHandler>();
         var (service, _, _) = CreateService(handler.Object);
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext
             {
@@ -173,7 +173,7 @@ public class GoogleOAuthTests
         };
 
         // Act
-        var actionResult = await controller.Connect();
+        var actionResult = await controller.Connect("google-ads");
 
         // Assert
         Assert.IsType<UnauthorizedObjectResult>(actionResult);
@@ -441,13 +441,13 @@ public class GoogleOAuthTests
             }, "TestAuth"))
         };
 
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext }
         };
 
         // Act - authenticated user prompted to connect again
-        var actionResult = await controller.Connect();
+        var actionResult = await controller.Connect("google-ads");
 
         // Assert - returns 409 Conflict with already_connected errorCode
         var conflictResult = Assert.IsType<ConflictObjectResult>(actionResult);
@@ -621,7 +621,7 @@ public class GoogleOAuthTests
         });
         await dbContext.SaveChangesAsync();
 
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext
             {
@@ -636,7 +636,7 @@ public class GoogleOAuthTests
         };
 
         // Act
-        var actionResult = await controller.Disconnect();
+        var actionResult = await controller.Disconnect("google-ads");
 
         // Assert
         Assert.IsType<OkObjectResult>(actionResult);
@@ -650,7 +650,7 @@ public class GoogleOAuthTests
         var handler = new Mock<HttpMessageHandler>();
         var (service, _, _) = CreateService(handler.Object);
 
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext
             {
@@ -665,7 +665,7 @@ public class GoogleOAuthTests
         };
 
         // Act
-        var actionResult = await controller.Disconnect();
+        var actionResult = await controller.Disconnect("google-ads");
 
         // Assert
         Assert.IsType<NotFoundObjectResult>(actionResult);
@@ -678,7 +678,7 @@ public class GoogleOAuthTests
         var handler = new Mock<HttpMessageHandler>();
         var (service, _, _) = CreateService(handler.Object);
 
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext
             {
@@ -687,7 +687,7 @@ public class GoogleOAuthTests
         };
 
         // Act
-        var actionResult = await controller.Disconnect();
+        var actionResult = await controller.Disconnect("google-ads");
 
         // Assert
         Assert.IsType<UnauthorizedObjectResult>(actionResult);
@@ -717,7 +717,7 @@ public class GoogleOAuthTests
         var (service, _, _) = CreateService(tokenHandler.Object);
         var start = await service.StartAuthorizationAsync(PlatformType.GoogleAds, TestUserId);
 
-        var controller = new GoogleAdsController(service)
+        var controller = new IntegrationsController(service)
         {
             ControllerContext = new ControllerContext
             {
@@ -726,21 +726,23 @@ public class GoogleOAuthTests
         };
 
         // Act 1: Success callback
-        var successAction = await controller.Callback("valid_code", start.State, null, CancellationToken.None);
+        var successAction = await controller.Callback("google-ads", "valid_code", start.State, null, CancellationToken.None);
 
-        // Assert 1: Redirects to http://localhost:3000/clients with googleAuth=success and message
+        // Assert 1: Redirects to http://localhost:3000/clients with auth=success, platform=google-ads, and message
         var successRedirect = Assert.IsType<RedirectResult>(successAction);
         Assert.StartsWith("http://localhost:3000/clients?", successRedirect.Url);
-        Assert.Contains("googleAuth=success", successRedirect.Url);
+        Assert.Contains("auth=success", successRedirect.Url);
+        Assert.Contains("platform=google-ads", successRedirect.Url);
         Assert.Contains("message=", successRedirect.Url);
 
         // Act 2: Failed callback (invalid state)
-        var failAction = await controller.Callback("code", "invalid_state", null, CancellationToken.None);
+        var failAction = await controller.Callback("google-ads", "code", "invalid_state", null, CancellationToken.None);
 
-        // Assert 2: Redirects to http://localhost:3000/clients with googleAuth=error and message
+        // Assert 2: Redirects to http://localhost:3000/clients with auth=error, platform=google-ads, and message
         var failRedirect = Assert.IsType<RedirectResult>(failAction);
         Assert.StartsWith("http://localhost:3000/clients?", failRedirect.Url);
-        Assert.Contains("googleAuth=error", failRedirect.Url);
+        Assert.Contains("auth=error", failRedirect.Url);
+        Assert.Contains("platform=google-ads", failRedirect.Url);
         Assert.Contains("message=", failRedirect.Url);
     }
 }

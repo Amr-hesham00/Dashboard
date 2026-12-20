@@ -123,6 +123,7 @@ public sealed class CanonicalDiscoveredAccount
     public string FormattedAccountId { get; init; } = null!;
     public string AccountName { get; init; } = null!;
     public bool IsManager { get; init; }
+    public bool CanSelect => !IsManager;
     public string? CurrencyCode { get; init; }
     public string? ManagerAccountId { get; init; }
     public long Level { get; init; }

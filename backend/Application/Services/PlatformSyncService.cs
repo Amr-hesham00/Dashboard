@@ -117,8 +117,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platformId,
                 clientId,
                 fallbackType,
-                GoogleOAuthErrorCodes.PlatformNotFound,
-                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotFound));
+                OAuthErrorCodes.PlatformNotFound,
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.PlatformNotFound));
         }
 
         if (clientId > 0 && platform.ClientId != clientId)
@@ -130,8 +130,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platformId,
                 clientId,
                 expectedPlatformType ?? platform.PlatformType,
-                GoogleOAuthErrorCodes.UnauthorizedClient,
-                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.UnauthorizedClient));
+                OAuthErrorCodes.UnauthorizedClient,
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnauthorizedClient));
         }
 
         if (expectedPlatformType.HasValue && platform.PlatformType != expectedPlatformType.Value)
@@ -140,8 +140,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platform.Id,
                 platform.ClientId,
                 platform.PlatformType,
-                GoogleOAuthErrorCodes.PlatformNotConnected,
-                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotConnected));
+                OAuthErrorCodes.PlatformNotConnected,
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.PlatformNotConnected));
         }
 
         if (platform.Status != PlatformStatus.Connected)
@@ -150,8 +150,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platform.Id,
                 platform.ClientId,
                 platform.PlatformType,
-                GoogleOAuthErrorCodes.PlatformNotConnected,
-                GoogleOAuthErrorCodes.GetUserMessage(GoogleOAuthErrorCodes.PlatformNotConnected));
+                OAuthErrorCodes.PlatformNotConnected,
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.PlatformNotConnected));
         }
 
         var adapter = TryResolveAdsService(platform.PlatformType);
@@ -172,8 +172,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
         {
             return await MarkPlatformSyncFailedAsync(
                 platform,
-                GoogleOAuthErrorCodes.InvalidCustomerId,
-                adapter.GetUserErrorMessage(GoogleOAuthErrorCodes.InvalidCustomerId));
+                OAuthErrorCodes.InvalidAccountId,
+                adapter.GetUserErrorMessage(OAuthErrorCodes.InvalidAccountId));
         }
 
         // 2. Atomic cross-instance concurrency protection via LastSyncStatus + lease expiration + ownership token
@@ -190,8 +190,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platform.Id,
                 platform.ClientId,
                 platform.PlatformType,
-                GoogleOAuthErrorCodes.SyncAlreadyInProgress,
-                adapter.GetUserErrorMessage(GoogleOAuthErrorCodes.SyncAlreadyInProgress),
+                OAuthErrorCodes.SyncAlreadyInProgress,
+                adapter.GetUserErrorMessage(OAuthErrorCodes.SyncAlreadyInProgress),
                 skippedBecauseRunning: true);
         }
 
@@ -218,8 +218,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
             {
                 return await MarkPlatformSyncFailedAsync(
                     platform,
-                    GoogleOAuthErrorCodes.NotConnected,
-                    adapter.GetUserErrorMessage(GoogleOAuthErrorCodes.NotConnected),
+                    OAuthErrorCodes.NotConnected,
+                    adapter.GetUserErrorMessage(OAuthErrorCodes.NotConnected),
                     lockToken: lockToken);
             }
 
@@ -230,7 +230,7 @@ public sealed class PlatformSyncService : IPlatformSyncService
 
             if (!credentials.Success || !adapter.HasRequiredCredentials(credentials))
             {
-                var errCode = credentials.ErrorCode ?? GoogleOAuthErrorCodes.AuthorizationFailed;
+                var errCode = credentials.ErrorCode ?? OAuthErrorCodes.AuthorizationFailed;
                 _logger.LogWarning(
                     "{PlatformType} sync failed for Platform {PlatformId} (Client {ClientId}) due to credential error {ErrorCode}.",
                     platform.PlatformType, platform.Id, platform.ClientId, errCode);
@@ -620,8 +620,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 platform.Id,
                 platform.ClientId,
                 platform.PlatformType,
-                GoogleOAuthErrorCodes.SyncAlreadyInProgress,
-                adapter.GetUserErrorMessage(GoogleOAuthErrorCodes.SyncAlreadyInProgress),
+                OAuthErrorCodes.SyncAlreadyInProgress,
+                adapter.GetUserErrorMessage(OAuthErrorCodes.SyncAlreadyInProgress),
                 skippedBecauseRunning: true);
         }
         catch (OperationCanceledException)
@@ -634,7 +634,7 @@ public sealed class PlatformSyncService : IPlatformSyncService
 
             await MarkPlatformSyncFailedAsync(
                 platform,
-                GoogleOAuthErrorCodes.SyncFailed,
+                OAuthErrorCodes.SyncFailed,
                 $"{GetPlatformDisplayName(platform.PlatformType)} synchronization was cancelled.",
                 hasPersistedChunks,
                 lockToken);
@@ -652,8 +652,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
 
             return await MarkPlatformSyncFailedAsync(
                 platform,
-                GoogleOAuthErrorCodes.SyncFailed,
-                adapter.GetUserErrorMessage(GoogleOAuthErrorCodes.SyncFailed),
+                OAuthErrorCodes.SyncFailed,
+                adapter.GetUserErrorMessage(OAuthErrorCodes.SyncFailed),
                 hasPersistedChunks,
                 lockToken);
         }

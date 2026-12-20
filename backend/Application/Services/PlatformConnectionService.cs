@@ -438,7 +438,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         {
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.ClientNotFound,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.ClientNotFound));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.ClientNotFound));
         }
 
         if (!string.Equals(client.ManagerId, request.UserId, StringComparison.Ordinal))
@@ -451,7 +451,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
                 client.ManagerId);
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.UnauthorizedClient,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnauthorizedClient));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnauthorizedClient));
         }
 
         // Enforce permanent one-to-one association between Client and its original platform account
@@ -461,7 +461,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         {
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.AccountAssociationImmutable,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.AccountAssociationImmutable));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.AccountAssociationImmutable));
         }
 
         var connection = await GetConnectionAsync(request.PlatformType, request.UserId, cancellationToken);
@@ -469,7 +469,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         {
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.NotConnected,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.NotConnected));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.NotConnected));
         }
 
         var existingByAccountId = await _unitOfWork.Platform.GetByExternalAccountIdAsync(
@@ -480,14 +480,14 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         {
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.AccountAlreadyLinked,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.AccountAlreadyLinked));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.AccountAlreadyLinked));
         }
 
         if (!Enum.TryParse<Currency>(request.CurrencyCode, ignoreCase: true, out var currency))
         {
             return PlatformAccountAssociationResult.Fail(
                 OAuthErrorCodes.UnsupportedCurrency,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnsupportedCurrency));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnsupportedCurrency));
         }
 
         var platform = existingClientPlatform;
@@ -550,7 +550,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
             return PlatformClientDisconnectResult.Fail(
                 clientId,
                 OAuthErrorCodes.ClientNotFound,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.ClientNotFound));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.ClientNotFound));
         }
 
         if (!string.Equals(client.ManagerId, userId, StringComparison.Ordinal))
@@ -558,7 +558,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
             return PlatformClientDisconnectResult.Fail(
                 clientId,
                 OAuthErrorCodes.UnauthorizedClient,
-                GoogleOAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnauthorizedClient));
+                OAuthErrorCodes.GetUserMessage(OAuthErrorCodes.UnauthorizedClient));
         }
 
         var platform = await _unitOfWork.Platform.GetByClientAndTypeAsync(client.Id, platformType);
@@ -615,8 +615,8 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
             {
                 Success = false,
                 Connected = true,
-                ErrorCode = GoogleOAuthErrorCodes.DiscoveryFailed,
-                Message = adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.DiscoveryFailed)
+                ErrorCode = OAuthErrorCodes.DiscoveryFailed,
+                Message = adsService.GetUserErrorMessage(OAuthErrorCodes.DiscoveryFailed)
             };
         }
 
@@ -676,8 +676,8 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         {
             return PlatformAccountSelectionResult.Fail(
                 clientId,
-                GoogleOAuthErrorCodes.InvalidCustomerId,
-                adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.InvalidCustomerId));
+                OAuthErrorCodes.InvalidAccountId,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.InvalidAccountId));
         }
 
         var client = await _unitOfWork.Client.GetById(clientId);
@@ -723,7 +723,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         var discovery = await DiscoverAccessibleAccountsAsync(platformType, userId, cancellationToken);
         if (!discovery.Success)
         {
-            var errCode = discovery.ErrorCode ?? GoogleOAuthErrorCodes.DiscoveryFailed;
+            var errCode = discovery.ErrorCode ?? OAuthErrorCodes.DiscoveryFailed;
             return PlatformAccountSelectionResult.Fail(
                 clientId,
                 errCode,
@@ -740,8 +740,8 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
                 userId, platformType, normalizedAccountId, client.Id);
             return PlatformAccountSelectionResult.Fail(
                 clientId,
-                GoogleOAuthErrorCodes.UnauthorizedCustomerAccount,
-                adsService.GetUserErrorMessage(GoogleOAuthErrorCodes.UnauthorizedCustomerAccount));
+                OAuthErrorCodes.UnauthorizedAccount,
+                adsService.GetUserErrorMessage(OAuthErrorCodes.UnauthorizedAccount));
         }
 
         var clientExternalId = !string.IsNullOrWhiteSpace(matchedAccount.FormattedAccountId)

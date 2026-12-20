@@ -666,7 +666,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
             refreshToken: "1//super_sensitive_refresh_token");
         var client = await SeedClientAsync(db, UserA, "Acme Client");
 
-        var controller = new GoogleAdsController(oauthService, adsService.SyncService)
+        var controller = new IntegrationsController(oauthService, adsService.SyncService)
         {
             ControllerContext = new ControllerContext
             {
@@ -681,8 +681,8 @@ public class GoogleAdsDiscoveryAndSelectionTests
             }
         };
 
-        // Act 1: GET /api/google-ads/accounts
-        var accountsActionResult = await controller.GetAccessibleAccounts(CancellationToken.None);
+        // Act 1: GET /api/integrations/google-ads/accounts
+        var accountsActionResult = await controller.GetAccessibleAccounts("google-ads", CancellationToken.None);
         var okAccounts = Assert.IsType<OkObjectResult>(accountsActionResult);
         var accountsJson = JsonSerializer.Serialize(okAccounts.Value);
 
@@ -691,12 +691,13 @@ public class GoogleAdsDiscoveryAndSelectionTests
         Assert.DoesNotContain(TestClientSecret, accountsJson);
         Assert.Contains("175-756-4917", accountsJson);
 
-        // Act 2: POST /api/google-ads/accounts/select
+        // Act 2: POST /api/integrations/google-ads/accounts/select
         var selectActionResult = await controller.SelectAccount(
-            new SelectGoogleAdsAccountRequestDto
+            "google-ads",
+            new SelectPlatformAccountRequestDto
             {
                 ClientId = client.Id,
-                CustomerId = "1757564917"
+                AccountId = "1757564917"
             },
             CancellationToken.None);
         var okSelect = Assert.IsType<OkObjectResult>(selectActionResult);

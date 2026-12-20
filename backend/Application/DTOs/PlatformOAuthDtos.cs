@@ -1,9 +1,10 @@
+using System.ComponentModel.DataAnnotations;
 using Dashboard.Domain.Enums;
 
 namespace Dashboard.Application.DTOs;
 
 /// <summary>
-/// Platform-independent OAuth and connection workflow error codes.
+/// Platform-independent OAuth, account discovery, association, and synchronization error codes.
 /// Values intentionally match existing Google OAuth error codes for backward compatibility.
 /// </summary>
 public static class OAuthErrorCodes
@@ -22,11 +23,62 @@ public static class OAuthErrorCodes
     public const string AuthorizationFailed = "authorization_failed";
     public const string UnsupportedPlatform = "unsupported_platform";
 
+    // Account discovery & selection errors
+    public const string DiscoveryFailed = "discovery_failed";
+    public const string InvalidAccountId = "invalid_customer_id";
+    public const string UnauthorizedAccount = "unauthorized_customer_account";
+    public const string ManagerAccountNotAllowed = "manager_account_not_allowed";
     public const string ClientNotFound = "client_not_found";
     public const string UnauthorizedClient = "unauthorized_client";
     public const string AccountAlreadyLinked = "customer_already_linked";
     public const string AccountAssociationImmutable = "account_association_immutable";
     public const string UnsupportedCurrency = "unsupported_customer_currency";
+
+    // Synchronization errors
+    public const string PlatformNotFound = "platform_not_found";
+    public const string PlatformNotConnected = "platform_not_connected";
+    public const string SyncAlreadyInProgress = "sync_in_progress";
+    public const string SyncFailed = "sync_failed";
+
+    private static readonly Dictionary<string, string> UserMessages = new(StringComparer.Ordinal)
+    {
+        [AccessDenied] = "You denied access to your advertising account.",
+        [InvalidRequest] = "The authorization request was invalid. Please try again.",
+        [InvalidClient] = "Platform authentication configuration is invalid.",
+        [InvalidGrant] = "Your platform authorization has expired. Please reconnect your account.",
+        [AlreadyConnected] = "Your platform account is already connected.",
+        [NotConnected] = "This platform isn't connected. Please connect your account first.",
+        [InvalidState] = "Your sign-in session expired. Please try connecting again.",
+        [ScopeNotGranted] = "Required platform permissions were not granted.",
+        [MissingRefreshToken] = "The platform didn't provide a refresh token. Please reconnect your account.",
+        [NotConfigured] = "This platform integration isn't configured correctly.",
+        [AuthorizationFailed] = "Your platform authorization is invalid or expired. Please reconnect your account.",
+        [UnsupportedPlatform] = "This advertising platform is not supported.",
+        [DiscoveryFailed] = "Couldn't retrieve your advertising accounts. Please try again.",
+        [InvalidAccountId] = "The advertising account ID is invalid.",
+        [UnauthorizedAccount] = "You don't have access to this advertising account.",
+        [ManagerAccountNotAllowed] = "Please select an advertising account, not a manager account.",
+        [ClientNotFound] = "The selected client could not be found.",
+        [UnauthorizedClient] = "You don't have permission to access this client.",
+        [AccountAlreadyLinked] = "This advertising account is already connected to another client.",
+        [AccountAssociationImmutable] = "This client is permanently associated with another advertising account.",
+        [UnsupportedCurrency] = "This advertising account uses an unsupported currency.",
+        [PlatformNotFound] = "Platform configuration was not found for this client.",
+        [PlatformNotConnected] = "This platform isn't connected.",
+        [SyncAlreadyInProgress] = "A synchronization is already running for this platform.",
+        [SyncFailed] = "Platform synchronization failed. Please try again."
+    };
+
+    /// <summary>Returns a concise, platform-independent user message for an error code.</summary>
+    public static string GetUserMessage(string? errorCode, string? fallback = null)
+    {
+        if (!string.IsNullOrWhiteSpace(errorCode) && UserMessages.TryGetValue(errorCode, out var message))
+            return message;
+
+        return string.IsNullOrWhiteSpace(fallback)
+            ? "Something went wrong with the platform integration. Please try again."
+            : fallback;
+    }
 }
 
 /// <summary>Result of initiating an OAuth authorization flow for a platform.</summary>
@@ -195,4 +247,61 @@ public sealed class PlatformAccountSelectionResult
 
     public static PlatformAccountSelectionResult Fail(int clientId, string errorCode, string message) =>
         new() { Success = false, ClientId = clientId, ErrorCode = errorCode, Message = message };
+}
+
+/// <summary>Platform-independent details of a persisted association between a Dashboard Client and an ad account.</summary>
+public sealed class PlatformAccountAssociationDto
+{
+    public int PlatformId { get; set; }
+    public int ClientId { get; set; }
+    public string ClientName { get; set; } = null!;
+    public string PlatformType { get; set; } = null!;
+    public string? ExternalId { get; set; }
+    public string ExternalAccountId { get; set; } = null!;
+    public string FormattedAccountId { get; set; } = null!;
+    public string AccountName { get; set; } = null!;
+    public string? ManagerAccountId { get; set; }
+    public string Currency { get; set; } = null!;
+    public string? TimeZone { get; set; }
+    public string Status { get; set; } = null!;
+    public int OAuthConnectionId { get; set; }
+    public DateTimeOffset? LastSyncedAt { get; set; }
+    public DateTimeOffset? LastBackfillAt { get; set; }
+}
+
+/// <summary>Platform-independent status of the authenticated user's OAuth connection and linked Client accounts.</summary>
+public sealed class PlatformConnectionStatusDto
+{
+    public bool Connected { get; set; }
+    public string PlatformType { get; set; } = null!;
+    public DateTimeOffset? ConnectedAt { get; set; }
+    public DateTimeOffset? UpdatedAt { get; set; }
+    public List<PlatformAccountAssociationDto> LinkedAccounts { get; set; } = new();
+}
+
+/// <summary>Platform-independent request payload to associate a discovered ad account with a Dashboard Client.</summary>
+public sealed class SelectPlatformAccountRequestDto
+{
+    [Required]
+    public int ClientId { get; set; }
+
+    [Required]
+    public string AccountId { get; set; } = null!;
+}
+
+/// <summary>Platform-independent outcome of associating an ad account with a Dashboard Client.</summary>
+public sealed class SelectPlatformAccountResultDto
+{
+    public bool Success { get; set; }
+    public string? ErrorCode { get; set; }
+    public string Message { get; set; } = null!;
+    public PlatformAccountAssociationDto? Association { get; set; }
+
+    public static SelectPlatformAccountResultDto Ok(
+        PlatformAccountAssociationDto association,
+        string message = "Advertising account associated with client successfully.") =>
+        new() { Success = true, Message = message, Association = association };
+
+    public static SelectPlatformAccountResultDto Fail(string errorCode, string message) =>
+        new() { Success = false, ErrorCode = errorCode, Message = message };
 }

@@ -25,7 +25,7 @@ import {
   aggregateTimeSeriesByMonth,
 } from '../mock/mockData';
 import metaIcon from '../assets/meta-icon.webp';
-import { syncGoogleAdsPlatformApi } from '../api/googleAds';
+import { syncIntegrationPlatformApi } from '../api/integrations';
 import KpiMetricBadge from './KpiMetricBadge';
 import PeriodSelector, { getPresetDates } from './PeriodSelector';
 
@@ -1153,7 +1153,7 @@ export default function ClientDetailsPage() {
           if (row) platformId = row.platformId;
         }
         if (platformId) {
-          const syncRes = await syncGoogleAdsPlatformApi(id, platformId);
+          const syncRes = await syncIntegrationPlatformApi('google-ads', id, platformId);
           if (syncRes?.lastSyncedAt) {
             syncTimeIso = syncRes.lastSyncedAt;
           }
@@ -4203,10 +4203,10 @@ export default function ClientDetailsPage() {
         <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090, maxWidth: '420px' }}>
           <div
             className={`alert ${toastType === 'error'
-                ? 'alert-danger'
-                : toastType === 'warning'
-                  ? 'alert-warning'
-                  : 'alert-success'
+              ? 'alert-danger'
+              : toastType === 'warning'
+                ? 'alert-warning'
+                : 'alert-success'
               } d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
             role="alert"
           >
