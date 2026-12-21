@@ -110,6 +110,8 @@ public class AdService : IAdService
         var totalImpressions = metrics.Sum(m => m.Impressions);
         var totalClicks = metrics.Sum(m => m.Clicks);
         var totalConversions = metrics.Sum(m => m.Conversions);
+        var totalPurchases = SumNullable(metrics.Select(m => m.Purchases));
+        var totalLeads = SumNullable(metrics.Select(m => m.Leads));
         var totalSpend = metrics.Sum(m => m.Spend);
         var totalRevenue = metrics.Sum(m => m.Revenue);
 
@@ -137,6 +139,8 @@ public class AdService : IAdService
             Impressions = totalImpressions,
             Clicks = totalClicks,
             Conversions = totalConversions,
+            Purchases = totalPurchases,
+            Leads = totalLeads,
             Spend = totalSpend,
             Revenue = totalRevenue,
             CTR = ctr,
@@ -162,6 +166,8 @@ public class AdService : IAdService
         var impressions = metricList.Sum(m => m.Impressions);
         var clicks = metricList.Sum(m => m.Clicks);
         var conversions = metricList.Sum(m => m.Conversions);
+        var purchases = SumNullable(metricList.Select(m => m.Purchases));
+        var leads = SumNullable(metricList.Select(m => m.Leads));
 
         // Group once for the chart and once for the ads table
         var metricsByDate = metricList
@@ -189,6 +195,8 @@ public class AdService : IAdService
             var dailyImpressions = daily.Sum(m => m.Impressions);
             var dailyClicks = daily.Sum(m => m.Clicks);
             var dailyConversions = daily.Sum(m => m.Conversions);
+            var dailyPurchases = SumNullable(daily.Select(m => m.Purchases));
+            var dailyLeads = SumNullable(daily.Select(m => m.Leads));
 
             points.Add(new ChartPoint
             {
@@ -198,6 +206,8 @@ public class AdService : IAdService
                 Impressions = dailyImpressions,
                 Clicks = dailyClicks,
                 Conversions = dailyConversions,
+                Purchases = dailyPurchases,
+                Leads = dailyLeads,
                 ROAS = dailySpend > 0 ? dailyRevenue / dailySpend : 0,
                 CPA = dailyConversions > 0 ? dailySpend / dailyConversions : 0,
                 CPC = dailyClicks > 0 ? dailySpend / dailyClicks : 0,
@@ -219,6 +229,8 @@ public class AdService : IAdService
             var adSpend = adMetrics.Sum(m => m.Spend);
             var adRevenue = adMetrics.Sum(m => m.Revenue);
             var adConversions = adMetrics.Sum(m => m.Conversions);
+            var adPurchases = SumNullable(adMetrics.Select(m => m.Purchases));
+            var adLeads = SumNullable(adMetrics.Select(m => m.Leads));
 
             return new TableRow
             {
@@ -230,6 +242,8 @@ public class AdService : IAdService
                 Impressions = adMetrics.Sum(m => m.Impressions),
                 Clicks = adMetrics.Sum(m => m.Clicks),
                 Conversions = adConversions,
+                Purchases = adPurchases,
+                Leads = adLeads,
                 CPA = adConversions > 0 ? adSpend / adConversions : 0,
                 ROAS = adSpend > 0 ? adRevenue / adSpend : 0,
                 CTR = adMetrics.Sum(m => m.Impressions) > 0 ? (double)adMetrics.Sum(m => m.Clicks) / adMetrics.Sum(m => m.Impressions) * 100 : 0,
@@ -265,6 +279,8 @@ public class AdService : IAdService
             Spend = spend,
             Revenue = revenue,
             Conversions = conversions,
+            Purchases = purchases,
+            Leads = leads,
             Impressions = impressions,
             Clicks = clicks,
             ROAS = spend > 0 ? revenue / spend : 0,
@@ -406,6 +422,17 @@ public class AdService : IAdService
             .ThenBy(row => row.Keyword)
             .ThenBy(row => row.MatchType)
             .ToList();
+    }
+
+    private static int? SumNullable(IEnumerable<int?> values)
+    {
+        int? total = null;
+        foreach (var value in values)
+        {
+            if (value.HasValue)
+                total = (total ?? 0) + value.Value;
+        }
+        return total;
     }
 }
 

@@ -200,6 +200,39 @@ public class Phase3PlatformSyncAdapterTests
     }
 
     [Fact]
+    public void GoogleAdsMapper_MapDiscoveredAccount_AllowsClosedTestAccount_ButRejectsClosedProductionAccount()
+    {
+        var closedTest = new CustomerClient
+        {
+            Id = 9750530064,
+            DescriptiveName = "Elzero Test client acc",
+            Manager = false,
+            Level = 1,
+            Hidden = false,
+            Status = CustomerStatusEnum.Types.CustomerStatus.Closed,
+            TestAccount = true,
+            CurrencyCode = "EGP"
+        };
+        var mappedTest = GoogleAdsMapper.MapDiscoveredAccount(closedTest, "3674643588");
+        Assert.NotNull(mappedTest);
+        Assert.Equal("9750530064", mappedTest!.ExternalAccountId);
+        Assert.Equal("3674643588", mappedTest.ManagerAccountId);
+
+        var closedProd = new CustomerClient
+        {
+            Id = 5556667778,
+            DescriptiveName = "Closed Prod",
+            Manager = false,
+            Level = 1,
+            Hidden = false,
+            Status = CustomerStatusEnum.Types.CustomerStatus.Closed,
+            TestAccount = false,
+            CurrencyCode = "EGP"
+        };
+        Assert.Null(GoogleAdsMapper.MapDiscoveredAccount(closedProd, "3674643588"));
+    }
+
+    [Fact]
     public async Task PlatformSyncService_ReturnsUnsupportedPlatform_WhenNoAdapterRegistered()
     {
         var platform = new Platform

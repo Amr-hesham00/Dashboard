@@ -84,11 +84,13 @@ public class CampaignService : ICampaignService
         int totalImpressions = 0;
         int totalClicks = 0;
         int totalConversions = 0;
+        int? totalPurchases = null;
+        int? totalLeads = null;
         double totalSpend = 0;
         double totalRevenue = 0;
 
-        var dailyBuckets = new Dictionary<DateOnly, (double Spend, double Revenue, int Impressions, int Clicks, int Conversions)>();
-        var platformBuckets = new Dictionary<int, (double Spend, double Revenue, int Impressions, int Clicks, int Conversions, Platform Platform)>();
+        var dailyBuckets = new Dictionary<DateOnly, (double Spend, double Revenue, int Impressions, int Clicks, int Conversions, int? Purchases, int? Leads)>();
+        var platformBuckets = new Dictionary<int, (double Spend, double Revenue, int Impressions, int Clicks, int Conversions, int? Purchases, int? Leads, Platform Platform)>();
         var campRows = new List<CampsTable>();
 
         foreach (var campaign in campaignList)
@@ -98,15 +100,17 @@ public class CampaignService : ICampaignService
 
             double campSpend = 0;
             double campRevenue = 0;
+            int? campPurchases = null;
+            int? campLeads = null;
 
             var searchMetrics = (campaign.AdSets ?? Enumerable.Empty<AdSet>())
                 .SelectMany(adSet => adSet.Ads ?? Enumerable.Empty<Ad>())
                 .SelectMany(ad => ad.DailyMetrics ?? Enumerable.Empty<AdDailyMetrics>())
-                .Select(m => new { m.Date, m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions });
+                .Select(m => new { m.Date, m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions, m.Purchases, m.Leads });
 
             var pmaxMetrics = (campaign.AssetGroups ?? Enumerable.Empty<AssetGroup>())
                 .SelectMany(ag => ag.DailyMetrics ?? Enumerable.Empty<DailyAssetGroupMetrics>())
-                .Select(m => new { m.Date, m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions });
+                .Select(m => new { m.Date, m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions, Purchases = (int?)null, Leads = (int?)null });
 
             var metrics = searchMetrics.Concat(pmaxMetrics);
 
@@ -127,6 +131,16 @@ public class CampaignService : ICampaignService
 
                 campSpend += convertedSpend;
                 campRevenue += convertedRevenue;
+                if (metric.Purchases.HasValue)
+                {
+                    campPurchases = (campPurchases ?? 0) + metric.Purchases.Value;
+                    totalPurchases = (totalPurchases ?? 0) + metric.Purchases.Value;
+                }
+                if (metric.Leads.HasValue)
+                {
+                    campLeads = (campLeads ?? 0) + metric.Leads.Value;
+                    totalLeads = (totalLeads ?? 0) + metric.Leads.Value;
+                }
 
                 totalImpressions += metric.Impressions;
                 totalClicks += metric.Clicks;
@@ -141,7 +155,9 @@ public class CampaignService : ICampaignService
                     d.Revenue + convertedRevenue,
                     d.Impressions + metric.Impressions,
                     d.Clicks + metric.Clicks,
-                    d.Conversions + metric.Conversions
+                    d.Conversions + metric.Conversions,
+                    AddNullable(d.Purchases, metric.Purchases),
+                    AddNullable(d.Leads, metric.Leads)
                 );
 
                 // Platform bucket for comparison table
@@ -155,6 +171,8 @@ public class CampaignService : ICampaignService
                         p.Impressions + metric.Impressions,
                         p.Clicks + metric.Clicks,
                         p.Conversions + metric.Conversions,
+                        AddNullable(p.Purchases, metric.Purchases),
+                        AddNullable(p.Leads, metric.Leads),
                         p.Platform ?? campaign.Platform!
                     );
                 }
@@ -172,7 +190,9 @@ public class CampaignService : ICampaignService
                 StartDate = campaign.StartDate,
                 Spend = campSpend,
                 Revenue = campRevenue,
-                ROAS = Divide(campRevenue, campSpend)
+                ROAS = Divide(campRevenue, campSpend),
+                Purchases = campPurchases,
+                Leads = campLeads
             });
         }
 
@@ -191,6 +211,8 @@ public class CampaignService : ICampaignService
                 Spend = daily.Spend,
                 Revenue = daily.Revenue,
                 Conversions = daily.Conversions,
+                Purchases = daily.Purchases,
+                Leads = daily.Leads,
                 ROAS = Divide(daily.Revenue, daily.Spend),
                 CPA = Divide(daily.Spend, daily.Conversions),
                 CTR = Divide(daily.Clicks, daily.Impressions) * 100,
@@ -220,6 +242,8 @@ public class CampaignService : ICampaignService
                         Impressions = bucket.Impressions,
                         Clicks = bucket.Clicks,
                         Conversions = bucket.Conversions,
+                        Purchases = bucket.Purchases,
+                        Leads = bucket.Leads,
                         ROAS = Divide(bucket.Revenue, bucket.Spend),
                         CTR = Divide(bucket.Clicks, bucket.Impressions) * 100,
                         CPA = Divide(bucket.Spend, bucket.Conversions)
@@ -258,6 +282,8 @@ public class CampaignService : ICampaignService
                     Impressions = bucket.Impressions,
                     Clicks = bucket.Clicks,
                     Conversions = bucket.Conversions,
+                    Purchases = bucket.Purchases,
+                    Leads = bucket.Leads,
                     ROAS = Divide(bucket.Revenue, bucket.Spend),
                     CTR = Divide(bucket.Clicks, bucket.Impressions) * 100,
                     CPA = Divide(bucket.Spend, bucket.Conversions)
@@ -307,6 +333,8 @@ public class CampaignService : ICampaignService
             Impressions = totalImpressions,
             Clicks = totalClicks,
             Conversions = totalConversions,
+            Purchases = totalPurchases,
+            Leads = totalLeads,
             Spend = totalSpend,
             Revenue = totalRevenue,
 
@@ -385,6 +413,8 @@ public class CampaignService : ICampaignService
         int totalImpressions = 0;
         int totalClicks = 0;
         int totalConversions = 0;
+        int? totalPurchases = null;
+        int? totalLeads = null;
         double totalSpend = 0;
         double totalRevenue = 0;
 
@@ -395,21 +425,33 @@ public class CampaignService : ICampaignService
             var searchMetrics = (campaign.AdSets ?? Enumerable.Empty<AdSet>())
                 .SelectMany(adSet => adSet.Ads ?? Enumerable.Empty<Ad>())
                 .SelectMany(ad => ad.DailyMetrics ?? Enumerable.Empty<AdDailyMetrics>())
-                .Select(m => new { m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions });
+                .Select(m => new { m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions, m.Purchases, m.Leads });
 
             var pmaxMetrics = (campaign.AssetGroups ?? Enumerable.Empty<AssetGroup>())
                 .SelectMany(ag => ag.DailyMetrics ?? Enumerable.Empty<DailyAssetGroupMetrics>())
-                .Select(m => new { m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions });
+                .Select(m => new { m.Spend, m.Revenue, m.Impressions, m.Clicks, m.Conversions, Purchases = (int?)null, Leads = (int?)null });
 
             var campMetrics = searchMetrics.Concat(pmaxMetrics);
 
             double campSpend = 0;
             double campRevenue = 0;
+            int? campPurchases = null;
+            int? campLeads = null;
 
             foreach (var metric in campMetrics)
             {
                 campSpend += metric.Spend;
                 campRevenue += metric.Revenue;
+                if (metric.Purchases.HasValue)
+                {
+                    campPurchases = (campPurchases ?? 0) + metric.Purchases.Value;
+                    totalPurchases = (totalPurchases ?? 0) + metric.Purchases.Value;
+                }
+                if (metric.Leads.HasValue)
+                {
+                    campLeads = (campLeads ?? 0) + metric.Leads.Value;
+                    totalLeads = (totalLeads ?? 0) + metric.Leads.Value;
+                }
 
                 totalImpressions += metric.Impressions;
                 totalClicks += metric.Clicks;
@@ -430,7 +472,9 @@ public class CampaignService : ICampaignService
                 StartDate = campaign.StartDate,
                 Spend = campSpend,
                 Revenue = campRevenue,
-                ROAS = Divide(campRevenue, campSpend)
+                ROAS = Divide(campRevenue, campSpend),
+                Purchases = campPurchases,
+                Leads = campLeads
             });
         }
 
@@ -442,6 +486,8 @@ public class CampaignService : ICampaignService
             Impressions = totalImpressions,
             Clicks = totalClicks,
             Conversions = totalConversions,
+            Purchases = totalPurchases,
+            Leads = totalLeads,
             Spend = totalSpend,
             Revenue = totalRevenue,
 
@@ -459,4 +505,12 @@ public class CampaignService : ICampaignService
 
     private static double Divide(double numerator, double denominator) =>
         denominator == 0 ? 0 : numerator / denominator;
+
+    private static int? AddNullable(int? current, int? incoming)
+    {
+        if (!incoming.HasValue)
+            return current;
+
+        return (current ?? 0) + incoming.Value;
+    }
 }

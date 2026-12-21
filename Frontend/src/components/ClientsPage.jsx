@@ -49,7 +49,7 @@ const OAUTH_PLATFORMS = {
     pendingClientKey: 'pending_meta_client',
     platformTypeEnum: 1,
     platformTypeName: 'MetaAds',
-    supportsSync: false,
+    supportsSync: true,
     normalizeId: (id) => String(id || '').trim().replace(/^act_/i, ''),
   },
 };

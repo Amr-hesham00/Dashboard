@@ -26,7 +26,6 @@ public static class GoogleAdsMapper
         FROM customer_client
         WHERE customer_client.level <= 1
           AND customer_client.manager = FALSE
-          AND customer_client.status = 'ENABLED'
           AND customer_client.hidden = FALSE";
 
     public const string AccountDetailsQuery = @"
@@ -145,7 +144,7 @@ public static class GoogleAdsMapper
             cc.Manager ||
             cc.Level > 1 ||
             cc.Hidden ||
-            cc.Status != CustomerStatusEnum.Types.CustomerStatus.Enabled)
+            (cc.Status != CustomerStatusEnum.Types.CustomerStatus.Enabled && !cc.TestAccount))
         {
             return null;
         }

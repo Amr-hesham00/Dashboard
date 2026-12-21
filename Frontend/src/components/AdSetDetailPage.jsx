@@ -337,6 +337,8 @@ export default function AdSetDetailPage() {
           spend: pageDataRes.spend,
           revenue: pageDataRes.revenue,
           conversions: pageDataRes.conversions,
+          purchases: pageDataRes.purchases != null ? Number(pageDataRes.purchases) : null,
+          leads: pageDataRes.leads != null ? Number(pageDataRes.leads) : null,
           ctr: pageDataRes.ctr,
           cpa: pageDataRes.cpa,
           roas: pageDataRes.roas,
@@ -925,7 +927,15 @@ export default function AdSetDetailPage() {
                           <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{adImpr >= 1000 ? (adImpr / 1000).toFixed(0) + 'K' : adImpr}</td>
                           <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{adClicks >= 1000 ? (adClicks / 1000).toFixed(1) + 'K' : adClicks}</td>
                           <td className="text-end text-body fw-semibold" style={{ fontSize: '0.85rem' }}>{adCtr.toFixed(2)}%</td>
-                          <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>{adConv.toLocaleString()}</td>
+                          <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>
+                            <div>{adConv.toLocaleString()}</div>
+                            {(ad.purchases != null || ad.leads != null) && (
+                              <div className="d-flex justify-content-end gap-1 mt-0.5 flex-wrap" style={{ fontSize: '0.66rem' }}>
+                                {ad.purchases != null && <span className="badge bg-success-subtle text-success-emphasis px-1 py-0">P: {Number(ad.purchases).toLocaleString()}</span>}
+                                {ad.leads != null && <span className="badge bg-info-subtle text-info-emphasis px-1 py-0">L: {Number(ad.leads).toLocaleString()}</span>}
+                              </div>
+                            )}
+                          </td>
                           <td className="text-end text-body fw-semibold" style={{ fontSize: '0.85rem' }}>{currSymbol}{adCpa.toFixed(2)}</td>
                           <td className="text-end fw-semibold text-success text-nowrap" style={{ fontSize: '0.88rem' }}>{currSymbol}{adRevenue.toLocaleString()}</td>
                           <td className="text-center"><span className="badge bg-primary-subtle text-primary border border-primary-subtle fw-bold px-2 py-0.5" style={{ fontSize: '0.78rem' }}>{adRoas.toFixed(1)}x</span></td>

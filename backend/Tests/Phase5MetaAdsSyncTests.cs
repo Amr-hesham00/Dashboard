@@ -613,4 +613,117 @@ public class Phase5MetaAdsSyncTests : IAsyncLifetime
         Assert.Null(untouchedGoogle.LastSyncStatus);
         Assert.Equal("Unrelated Google Account", untouchedGoogle.AccountName);
     }
+
+    [Fact]
+    public async Task ReportingServices_ExposeNullablePurchasesAndLeadsSeparately_WithoutDoubleCountingOrAffectingGoogle()
+    {
+        var (client, metaPlatform, googlePlatform) = await SeedClientWithMetaAndGoogleAsync(BusinessModel.Ecommerce);
+        var startDate = new DateOnly(2026, 12, 18);
+        var endDate = new DateOnly(2026, 12, 20);
+
+        int metaCampaignId, metaAdSetId;
+        await using (var seedDb = CreateDbContext())
+        {
+            var metaCamp = new Campaign
+            {
+                PlatformId = metaPlatform.Id,
+                ExternalId = "mc-rep",
+                Name = "Meta Reporting Camp",
+                Status = CampaignStatus.Active,
+                Objective = CampaignObjective.Sales,
+                Currency = Currency.USD,
+                ChannelType = "META",
+                StartDate = _timeProvider.GetUtcNow().AddDays(-10),
+                CreatedAt = _timeProvider.GetUtcNow().AddDays(-10)
+            };
+            var googleCamp = new Campaign
+            {
+                PlatformId = googlePlatform.Id,
+                ExternalId = "gc-rep",
+                Name = "Google Reporting Camp",
+                Status = CampaignStatus.Active,
+                Objective = CampaignObjective.Traffic,
+                Currency = Currency.USD,
+                ChannelType = "SEARCH",
+                StartDate = _timeProvider.GetUtcNow().AddDays(-10),
+                CreatedAt = _timeProvider.GetUtcNow().AddDays(-10)
+            };
+            seedDb.campaign.AddRange(metaCamp, googleCamp);
+            await seedDb.SaveChangesAsync();
+            metaCampaignId = metaCamp.Id;
+
+            var metaAdSet = new AdSet { CampaignId = metaCamp.Id, ExternalId = "mas-rep", Name = "Meta AdSet", AudienceType = "Conversions", AgeRange = "All", Gender = AdSetGender.All, Status = AdSetStatus.Active, StartDate = metaCamp.StartDate };
+            var googleAdSet = new AdSet { CampaignId = googleCamp.Id, ExternalId = "gas-rep", Name = "Google AdSet", AudienceType = "Search", AgeRange = "All", Gender = AdSetGender.All, Status = AdSetStatus.Active, StartDate = googleCamp.StartDate };
+            seedDb.adset.AddRange(metaAdSet, googleAdSet);
+            await seedDb.SaveChangesAsync();
+            metaAdSetId = metaAdSet.Id;
+
+            var metaAd = new Ad { AdSetId = metaAdSet.Id, ExternalId = "mad-rep", Name = "Meta Ad", Headline = "H1", Status = AdStatus.Active, CreatedAt = metaCamp.StartDate };
+            var googleAd = new Ad { AdSetId = googleAdSet.Id, ExternalId = "gad-rep", Name = "Google Ad", Headline = "GH1", Status = AdStatus.Active, CreatedAt = googleCamp.StartDate };
+            seedDb.ad.AddRange(metaAd, googleAd);
+            await seedDb.SaveChangesAsync();
+
+            seedDb.AdDailyMetrics.AddRange(
+                new AdDailyMetrics { AdId = metaAd.Id, Date = new DateOnly(2026, 12, 18), Impressions = 1000, Clicks = 20, Conversions = 8, Purchases = 8, Leads = 15, Spend = 50, Revenue = 400 },
+                new AdDailyMetrics { AdId = metaAd.Id, Date = new DateOnly(2026, 12, 19), Impressions = 2000, Clicks = 40, Conversions = 12, Purchases = 12, Leads = 20, Spend = 100, Revenue = 600 },
+                // Google Ads rows leave Purchases & Leads null
+                new AdDailyMetrics { AdId = googleAd.Id, Date = new DateOnly(2026, 12, 18), Impressions = 500, Clicks = 15, Conversions = 3, Purchases = null, Leads = null, Spend = 30, Revenue = 150 }
+            );
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var db = CreateDbContext();
+        using var uow = CreateUnitOfWork(db);
+        var exchangeRateService = new Mock<IExchangeRateService>();
+        exchangeRateService
+            .Setup(x => x.GetCrossRateLookupAsync(It.IsAny<Currency>(), It.IsAny<Currency>(), It.IsAny<DateOnly>(), It.IsAny<DateOnly>()))
+            .ReturnsAsync(new Dictionary<DateOnly, double>());
+
+        var campaignService = new CampaignService(uow, exchangeRateService.Object);
+        var adSetService = new AdSetService(uow);
+        var adService = new AdService(uow);
+
+        // Meta platform page: Purchases=20, Leads=35, Conversions=20 (never 55)
+        var metaPage = await campaignService.GetCampaignsByPlatformAsync(client.Id, metaPlatform.Id, startDate, endDate);
+        Assert.NotNull(metaPage);
+        Assert.Equal(20, metaPage!.Purchases);
+        Assert.Equal(35, metaPage.Leads);
+        Assert.Equal(20, metaPage.Conversions);
+        Assert.Equal(20, metaPage.CampRow.Single().Purchases);
+        Assert.Equal(35, metaPage.CampRow.Single().Leads);
+
+        // Google platform page: Purchases=null, Leads=null, Conversions=3
+        var googlePage = await campaignService.GetCampaignsByPlatformAsync(client.Id, googlePlatform.Id, startDate, endDate);
+        Assert.NotNull(googlePage);
+        Assert.Null(googlePage!.Purchases);
+        Assert.Null(googlePage.Leads);
+        Assert.Equal(3, googlePage.Conversions);
+
+        // Client overview page: PlatformRows preserve Meta=(20,35) vs Google=(null,null)
+        var clientPage = await campaignService.GetForOverviewAsync(client.Id, startDate, endDate);
+        Assert.NotNull(clientPage);
+        var metaRow = clientPage!.PlatformRow!.Single(r => r.PlatformId == metaPlatform.Id);
+        var googleRow = clientPage.PlatformRow!.Single(r => r.PlatformId == googlePlatform.Id);
+        Assert.Equal(20, metaRow.Purchases);
+        Assert.Equal(35, metaRow.Leads);
+        Assert.Null(googleRow.Purchases);
+        Assert.Null(googleRow.Leads);
+        Assert.Equal(20, clientPage.Purchases);
+        Assert.Equal(35, clientPage.Leads);
+
+        // Campaign detail & AdSet detail match exact daily totals without double-counting
+        var campPage = await adSetService.GetByCampaignIdAsync(metaCampaignId, startDate, endDate);
+        Assert.NotNull(campPage);
+        Assert.Equal(20, campPage!.Purchases);
+        Assert.Equal(35, campPage.Leads);
+        Assert.Equal(20, campPage.AdsetRows.Single().Purchases);
+        Assert.Equal(35, campPage.AdsetRows.Single().Leads);
+
+        var adSetPage = await adService.GetByAdSetIdAsync(metaAdSetId, startDate, endDate);
+        Assert.NotNull(adSetPage);
+        Assert.Equal(20, adSetPage!.Purchases);
+        Assert.Equal(35, adSetPage.Leads);
+        Assert.Equal(20, adSetPage.AdRow.Single().Purchases);
+        Assert.Equal(35, adSetPage.AdRow.Single().Leads);
+    }
 }

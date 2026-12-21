@@ -452,6 +452,26 @@ export default function AdDetailsModal({ ad, currency, onClose }) {
             <span style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff' }}>{conversions.toLocaleString()}</span>
           </div>
 
+          {ad.purchases != null && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255, 255, 255, 0.025)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '10px', padding: '8px 12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <i className="ti ti-shopping-cart" style={{ fontSize: '15px', color: '#34d399' }} aria-hidden="true" />
+                <span style={{ fontSize: '12.5px', color: '#cbd5e1', fontWeight: 500 }}>Purchases</span>
+              </div>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff' }}>{Number(ad.purchases).toLocaleString()}</span>
+            </div>
+          )}
+
+          {ad.leads != null && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255, 255, 255, 0.025)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '10px', padding: '8px 12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <i className="ti ti-user-plus" style={{ fontSize: '15px', color: '#38bdf8' }} aria-hidden="true" />
+                <span style={{ fontSize: '12.5px', color: '#cbd5e1', fontWeight: 500 }}>Leads</span>
+              </div>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff' }}>{Number(ad.leads).toLocaleString()}</span>
+            </div>
+          )}
+
           {/* CPA */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255, 255, 255, 0.025)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '10px', padding: '8px 12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
