@@ -73,7 +73,6 @@ public class PlatformRepo : GenericRepo<Platform>, IPlatformRepo
 
         var rowsAffected = await dbset
             .Where(p => p.Id == platformId &&
-                        p.PlatformType == PlatformType.GoogleAds &&
                         p.Status == PlatformStatus.Connected &&
                         (p.LastSyncStatus == null ||
                          p.LastSyncStatus != SyncStatus.InProgress ||

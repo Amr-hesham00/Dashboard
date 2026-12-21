@@ -396,6 +396,152 @@ public class Phase2OAuthGeneralizationTests
         Assert.Equal("1757564917", platform.ExternalAccountId);
     }
 
+    [Fact]
+    public async Task PlatformConnectionService_ExpiredNonRefreshableToken_AllowsReauthorizationWithoutLosingClientOrHistory()
+    {
+        var (db, uow) = CreateInMemoryUow();
+        var stateStore = new OAuthStateStore(_timeProvider);
+        var metaAdapter = new FakeNonPkceAdapter(PlatformType.MetaAds);
+
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new IPlatformOAuthAdapter[] { metaAdapter },
+            uow,
+            _dataProtectionProvider,
+            stateStore,
+            _timeProvider,
+            Mock.Of<ILogger<PlatformConnectionService>>());
+
+        // 1. Initial connection (no refresh token, 60-day access token)
+        var initialStart = await connectionService.StartAuthorizationAsync(PlatformType.MetaAds, TestUserId);
+        var initialCallback = await connectionService.HandleCallbackAsync(
+            PlatformType.MetaAds,
+            new OAuthCallbackRequest("initial_code", initialStart.State, null, null));
+        Assert.True(initialCallback.Success);
+
+        var initialConn = await db.OAuthConnections.SingleAsync(c => c.UserId == TestUserId && c.PlatformType == PlatformType.MetaAds);
+        var originalConnectionId = initialConn.Id;
+
+        // 2. Seed client, linked Meta platform, and historical campaign/adset/ad/metrics
+        var client = new Client
+        {
+            CompanyName = "Meta Client Co",
+            ManagerId = TestUserId,
+            UnitCurrency = Currency.USD,
+            Website = "https://meta-client.example.com",
+            Email = "ops@meta-client.example.com",
+            Phone = "+15550101",
+            Country = "US",
+            BusinessModel = BusinessModel.Ecommerce,
+            Status = ClientStatus.Active,
+            CreatedAt = _timeProvider.GetUtcNow()
+        };
+        await db.client.AddAsync(client);
+        await db.SaveChangesAsync();
+
+        var platform = new Platform
+        {
+            ClientId = client.Id,
+            PlatformType = PlatformType.MetaAds,
+            Status = PlatformStatus.Connected,
+            Currency = Currency.USD,
+            ExternalAccountId = "1234567890",
+            AccountName = "Meta Client Ad Account",
+            OAuthConnectionId = originalConnectionId,
+            CreatedAt = _timeProvider.GetUtcNow()
+        };
+        await db.platform.AddAsync(platform);
+        await db.SaveChangesAsync();
+
+        var campaign = new Campaign
+        {
+            PlatformId = platform.Id,
+            ExternalId = "meta-camp-1",
+            Name = "Historical Campaign",
+            Objective = CampaignObjective.Sales,
+            Currency = Currency.USD,
+            Status = CampaignStatus.Active,
+            StartDate = _timeProvider.GetUtcNow().AddDays(-30),
+            CreatedAt = _timeProvider.GetUtcNow().AddDays(-30)
+        };
+        await db.campaign.AddAsync(campaign);
+        await db.SaveChangesAsync();
+
+        var adSet = new AdSet
+        {
+            CampaignId = campaign.Id,
+            ExternalId = "meta-adset-1",
+            Name = "Historical AdSet",
+            AudienceType = "Meta",
+            AgeRange = "All",
+            Gender = AdSetGender.All,
+            Status = AdSetStatus.Active,
+            StartDate = _timeProvider.GetUtcNow().AddDays(-30)
+        };
+        await db.adset.AddAsync(adSet);
+        await db.SaveChangesAsync();
+
+        var ad = new Ad
+        {
+            AdSetId = adSet.Id,
+            ExternalId = "meta-ad-1",
+            Name = "Historical Ad",
+            Headline = "Shop Now",
+            Status = AdStatus.Active,
+            CreatedAt = _timeProvider.GetUtcNow().AddDays(-30)
+        };
+        await db.ad.AddAsync(ad);
+        await db.SaveChangesAsync();
+
+        var metric = new AdDailyMetrics
+        {
+            AdId = ad.Id,
+            Date = new DateOnly(2026, 12, 1),
+            Impressions = 1000,
+            Clicks = 50,
+            Conversions = 5,
+            Spend = 25.5,
+            Revenue = 150.0
+        };
+        await db.AdDailyMetrics.AddAsync(metric);
+        await db.SaveChangesAsync();
+
+        // 3. Advance past 60-day token expiry
+        _timeProvider.Advance(TimeSpan.FromDays(61));
+        metaAdapter.NextAccessToken = "meta_reauthorized_access_token";
+
+        // Expired non-refreshable connection reports null status and InvalidGrant credentials
+        Assert.Null(await connectionService.GetConnectionAsync(PlatformType.MetaAds, TestUserId));
+        var expiredCreds = await connectionService.GetValidCredentialsAsync(PlatformType.MetaAds, TestUserId);
+        Assert.False(expiredCreds.Success);
+        Assert.Equal(OAuthErrorCodes.InvalidGrant, expiredCreds.ErrorCode);
+
+        // 4. Reauthorization is allowed and updates the existing OAuthConnection row in place
+        var reauthStart = await connectionService.StartAuthorizationAsync(PlatformType.MetaAds, TestUserId);
+        Assert.False(reauthStart.AlreadyConnected);
+        Assert.NotNull(reauthStart.AuthorizationUrl);
+
+        var reauthCallback = await connectionService.HandleCallbackAsync(
+            PlatformType.MetaAds,
+            new OAuthCallbackRequest("reauth_code", reauthStart.State, null, null));
+        Assert.True(reauthCallback.Success);
+
+        // 5. Verify same connection row ID, refreshed credentials, and intact client/history
+        var connections = await db.OAuthConnections.Where(c => c.UserId == TestUserId && c.PlatformType == PlatformType.MetaAds).ToListAsync();
+        Assert.Single(connections);
+        Assert.Equal(originalConnectionId, connections[0].Id);
+
+        var newCreds = await connectionService.GetValidCredentialsAsync(PlatformType.MetaAds, TestUserId);
+        Assert.True(newCreds.Success);
+        Assert.Equal(originalConnectionId, newCreds.ConnectionId);
+        Assert.Equal("meta_reauthorized_access_token", newCreds.AccessToken);
+
+        var persistedPlatform = await db.platform.SingleAsync(p => p.Id == platform.Id);
+        Assert.Equal(PlatformStatus.Connected, persistedPlatform.Status);
+        Assert.Equal(originalConnectionId, persistedPlatform.OAuthConnectionId);
+        Assert.Equal(1, await db.campaign.CountAsync(c => c.PlatformId == platform.Id));
+        Assert.Equal(1, await db.AdDailyMetrics.CountAsync(m => m.AdId == ad.Id));
+    }
+
     private sealed class FakeNonPkceAdapter : IPlatformOAuthAdapter
     {
         public FakeNonPkceAdapter(PlatformType platformType)
@@ -410,6 +556,7 @@ public class Phase2OAuthGeneralizationTests
         public bool RequiresRefreshTokenOnConnect => false;
         public bool SupportsRefreshToken => false;
         public bool SupportsRevocation => false;
+        public string NextAccessToken { get; set; } = "meta_access_token";
         public OAuthAuthorizationUrlRequest? LastUrlRequest { get; private set; }
         public int ExchangeCalls { get; private set; }
         public int RevokeCalls { get; private set; }
@@ -426,7 +573,7 @@ public class Phase2OAuthGeneralizationTests
         {
             ExchangeCalls++;
             return Task.FromResult(OAuthTokenExchangeResult.Ok(
-                new OAuthTokenSet("meta_access_token", null, 5184000, "ads_read")));
+                new OAuthTokenSet(NextAccessToken, null, 5184000, "ads_read")));
         }
 
         public Task<OAuthTokenExchangeResult> RefreshTokenAsync(

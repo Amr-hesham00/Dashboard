@@ -70,6 +70,8 @@ public sealed class CanonicalDailyMetricRecord
     public long Clicks { get; init; }
     public double Spend { get; init; }
     public double Conversions { get; init; }
+    public int? Purchases { get; init; }
+    public int? Leads { get; init; }
     public double Revenue { get; init; }
 }
 
@@ -96,6 +98,8 @@ public sealed class CanonicalDailyAssetGroupMetricRecord
     public long Clicks { get; init; }
     public double Spend { get; init; }
     public double Conversions { get; init; }
+    public int? Purchases { get; init; }
+    public int? Leads { get; init; }
     public double Revenue { get; init; }
 }
 
@@ -112,7 +116,8 @@ public sealed record PlatformAdapterCredentials(
 public sealed record PlatformSyncAccountContext(
     string AccountId,
     string? ManagerAccountId,
-    PlatformAdapterCredentials Credentials);
+    PlatformAdapterCredentials Credentials,
+    BusinessModel? BusinessModel = null);
 
 /// <summary>
 /// Platform-independent discovered advertising account returned by an ads adapter.
@@ -125,6 +130,7 @@ public sealed class CanonicalDiscoveredAccount
     public bool IsManager { get; init; }
     public bool CanSelect => !IsManager;
     public string? CurrencyCode { get; init; }
+    public string? TimeZone { get; init; }
     public string? ManagerAccountId { get; init; }
     public long Level { get; init; }
     public int? AssociatedClientId { get; set; }

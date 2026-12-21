@@ -263,7 +263,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         var protector = GetProtector(adapter);
 
         var connection = await _unitOfWork.OAuthConnection.GetByUserAndPlatformAsync(userId, platformType);
-        if (!HasValidStoredConnection(connection, adapter))
+        if (!HasStoredToken(connection, adapter))
         {
             return PlatformOAuthCredentialsResult.Fail(OAuthErrorCodes.NotConnected);
         }
@@ -757,7 +757,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
                 matchedAccount.AccountName,
                 matchedAccount.CurrencyCode ?? string.Empty,
                 matchedAccount.ManagerAccountId,
-                TimeZone: null,
+                TimeZone: matchedAccount.TimeZone,
                 ClientExternalId: clientExternalId),
             cancellationToken);
 
@@ -829,7 +829,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
             adapter.TokenProtectionPurpose,
             purpose => _dataProtectionProvider.CreateProtector(purpose));
 
-    private static bool HasValidStoredConnection(OAuthConnection? connection, IPlatformOAuthAdapter adapter)
+    private static bool HasStoredToken(OAuthConnection? connection, IPlatformOAuthAdapter adapter)
     {
         if (connection is null)
             return false;
@@ -837,6 +837,20 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         return adapter.RequiresRefreshTokenOnConnect
             ? !string.IsNullOrEmpty(connection.RefreshTokenEncrypted)
             : !string.IsNullOrEmpty(connection.AccessTokenEncrypted);
+    }
+
+    private bool HasValidStoredConnection(OAuthConnection? connection, IPlatformOAuthAdapter adapter)
+    {
+        if (!HasStoredToken(connection, adapter))
+            return false;
+
+        if (!adapter.SupportsRefreshToken &&
+            connection!.AccessTokenExpiresAt <= _timeProvider.GetUtcNow().Add(AccessTokenExpiryBuffer))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private async Task RevokeTokenBestEffortAsync(

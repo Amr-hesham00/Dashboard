@@ -101,6 +101,12 @@ namespace Dashboard.Infrastructure.Migrations
                     b.Property<int>("Impressions")
                         .HasColumnType("int");
 
+                    b.Property<int?>("Leads")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("Purchases")
+                        .HasColumnType("int");
+
                     b.Property<double>("Revenue")
                         .HasColumnType("float");
 

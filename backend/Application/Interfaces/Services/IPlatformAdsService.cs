@@ -15,6 +15,12 @@ public interface IPlatformAdsService
     /// <summary>The advertising platform handled by this service.</summary>
     PlatformType PlatformType { get; }
 
+    /// <summary>
+    /// Returns true if this service supports full data synchronization through <see cref="IPlatformSyncService"/>.
+    /// Services implemented for discovery/connection only return false so sync requests fail cleanly.
+    /// </summary>
+    bool SupportsSync => true;
+
     /// <summary>Platform-specific synchronization policy (window lengths, chunking, lock duration, retries).</summary>
     PlatformSyncPolicy SyncPolicy { get; }
 

@@ -725,4 +725,66 @@ public sealed class GoogleAdsSyncLockTests : IAsyncLifetime
             }
         }
     }
+
+    [Fact]
+    public async Task SyncLock_ProtectsMetaAdsAndIsolatesLocksPerPlatform()
+    {
+        var (client, googlePlatform) = await SeedPlatformAsync("1000000010", "Multi-Platform Lock Client");
+
+        int metaPlatformId;
+        await using (var seedDb = CreateDbContext())
+        {
+            var metaPlatform = new Platform
+            {
+                ClientId = client.Id,
+                PlatformType = PlatformType.MetaAds,
+                Status = PlatformStatus.Connected,
+                Currency = Currency.USD,
+                ExternalAccountId = "9876543210",
+                AccountName = "Meta Test Account",
+                TimeZone = "UTC",
+                CreatedAt = _timeProvider.GetUtcNow()
+            };
+            seedDb.platform.Add(metaPlatform);
+            await seedDb.SaveChangesAsync();
+            metaPlatformId = metaPlatform.Id;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var expiresAt = now.AddMinutes(5);
+
+        await using var db1 = CreateDbContext();
+        var repo1 = new PlatformRepo(db1);
+        await using var db2 = CreateDbContext();
+        var repo2 = new PlatformRepo(db2);
+
+        // Meta lock acquisition succeeds
+        var metaToken = await repo1.TryAcquireSyncLockAsync(metaPlatformId, now, expiresAt);
+        Assert.NotNull(metaToken);
+
+        // Concurrent Meta lock acquisition while valid is rejected
+        Assert.Null(await repo2.TryAcquireSyncLockAsync(metaPlatformId, now.AddMinutes(1), expiresAt.AddMinutes(1)));
+
+        // Google lock on the SAME client is independent and succeeds
+        var googleToken = await repo2.TryAcquireSyncLockAsync(googlePlatform.Id, now, expiresAt);
+        Assert.NotNull(googleToken);
+
+        // Wrong token cannot renew or release Meta lock
+        var wrongToken = Guid.NewGuid();
+        Assert.False(await repo2.RenewSyncLockAsync(metaPlatformId, wrongToken, expiresAt.AddMinutes(5)));
+        Assert.False(await repo2.ReleaseSyncLockAsync(metaPlatformId, SyncStatus.Failed, "stale error", wrongToken));
+
+        // Valid owner can renew and release Meta lock
+        Assert.True(await repo1.RenewSyncLockAsync(metaPlatformId, metaToken.Value, expiresAt.AddMinutes(5)));
+
+        // Expired lock can be taken over by a new owner, fencing out the previous owner
+        var takeoverToken = await repo2.TryAcquireSyncLockAsync(metaPlatformId, expiresAt.AddMinutes(6), expiresAt.AddMinutes(11));
+        Assert.NotNull(takeoverToken);
+        Assert.NotEqual(metaToken.Value, takeoverToken.Value);
+        Assert.False(await repo1.ReleaseSyncLockAsync(metaPlatformId, SyncStatus.Failed, "old owner", metaToken.Value));
+        Assert.True(await repo2.ReleaseSyncLockAsync(metaPlatformId, SyncStatus.Succeeded, null, takeoverToken.Value));
+
+        // Clean up Google lock
+        Assert.True(await repo2.ReleaseSyncLockAsync(googlePlatform.Id, SyncStatus.Succeeded, null, googleToken.Value));
+    }
 }

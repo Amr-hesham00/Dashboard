@@ -64,7 +64,7 @@ public class ClientService : IClientService
                     _ => platform.PlatformType.ToString().ToLower()
                 };
 
-                var isPlatformConnected = platform.PlatformType == PlatformType.GoogleAds
+                var isPlatformConnected = platform.PlatformType is PlatformType.GoogleAds or PlatformType.MetaAds
                     ? platform.Status == PlatformStatus.Connected &&
                       !string.IsNullOrEmpty(platform.ExternalAccountId) &&
                       platform.OAuthConnectionId.HasValue
@@ -367,7 +367,7 @@ public class ClientService : IClientService
                         _ => platform.PlatformType.ToString().ToLower()
                     };
 
-                    var isPlatformConnected = platform.PlatformType == PlatformType.GoogleAds
+                    var isPlatformConnected = platform.PlatformType is PlatformType.GoogleAds or PlatformType.MetaAds
                         ? platform.Status == PlatformStatus.Connected &&
                           !string.IsNullOrEmpty(platform.ExternalAccountId) &&
                           platform.OAuthConnectionId.HasValue

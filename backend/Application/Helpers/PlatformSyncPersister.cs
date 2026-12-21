@@ -334,11 +334,20 @@ public sealed class PlatformSyncPersister
                     rec.Spend,
                     rec.Revenue);
 
+                var purchases = rec.Purchases.HasValue
+                    ? (int?)Math.Clamp(rec.Purchases.Value, 0, int.MaxValue)
+                    : null;
+                var leads = rec.Leads.HasValue
+                    ? (int?)Math.Clamp(rec.Leads.Value, 0, int.MaxValue)
+                    : null;
+
                 if (metricsByAdAndDate.TryGetValue((ad.Id, rec.Date), out var existingMetric))
                 {
                     existingMetric.Impressions = impressions;
                     existingMetric.Clicks = clicks;
                     existingMetric.Conversions = conversions;
+                    existingMetric.Purchases = purchases;
+                    existingMetric.Leads = leads;
                     existingMetric.Spend = spend;
                     existingMetric.Revenue = revenue;
                 }
@@ -351,6 +360,8 @@ public sealed class PlatformSyncPersister
                         Impressions = impressions,
                         Clicks = clicks,
                         Conversions = conversions,
+                        Purchases = purchases,
+                        Leads = leads,
                         Spend = spend,
                         Revenue = revenue
                     };

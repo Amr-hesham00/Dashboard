@@ -77,6 +77,17 @@ builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, GoogleOAuthAdapter>(
 
 builder.Services.AddKeyedScoped<IPlatformAdsService, GoogleAdsService>(
     PlatformType.GoogleAds);
+
+builder.Services.AddHttpClient<MetaOAuthAdapter>();
+builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, MetaOAuthAdapter>(
+    PlatformType.MetaAds,
+    (sp, _) => sp.GetRequiredService<MetaOAuthAdapter>());
+
+builder.Services.AddHttpClient<MetaAdsService>();
+builder.Services.AddKeyedScoped<IPlatformAdsService, MetaAdsService>(
+    PlatformType.MetaAds,
+    (sp, _) => sp.GetRequiredService<MetaAdsService>());
+
 builder.Services.AddScoped<IPlatformConnectionService, PlatformConnectionService>();
 builder.Services.AddScoped<PlatformSyncPersister>();
 builder.Services.AddScoped<IPlatformSyncService, PlatformSyncService>();

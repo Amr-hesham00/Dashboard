@@ -165,6 +165,16 @@ public sealed class PlatformSyncService : IPlatformSyncService
                 $"No platform ads service is registered for platform '{platform.PlatformType}'.");
         }
 
+        if (!adapter.SupportsSync)
+        {
+            return PlatformSyncResultDto.Fail(
+                platform.Id,
+                platform.ClientId,
+                platform.PlatformType,
+                OAuthErrorCodes.UnsupportedPlatform,
+                $"{GetPlatformDisplayName(platform.PlatformType)} synchronization is not yet supported.");
+        }
+
         var syncPolicy = adapter.SyncPolicy ?? PlatformSyncPolicy.Default;
 
         var externalAccountId = adapter.NormalizeAccountId(platform.ExternalAccountId);
@@ -245,7 +255,8 @@ public sealed class PlatformSyncService : IPlatformSyncService
             var accountContext = new PlatformSyncAccountContext(
                 externalAccountId,
                 managerAccountId,
-                new PlatformAdapterCredentials(credentials.AccessToken, credentials.RefreshToken));
+                new PlatformAdapterCredentials(credentials.AccessToken, credentials.RefreshToken),
+                platform.Client?.BusinessModel);
 
             // 4. Retrieve account metadata and campaign hierarchy (with provider-classified transient retry)
             CanonicalAccountMetadata? accountMetadata;

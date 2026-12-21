@@ -345,7 +345,7 @@ public class CampaignService : ICampaignService
                         PlatformType.SnapchatAds => "snapchat",
                         _ => p.PlatformType.ToString().ToLower()
                     };
-                    var isConnected = p.PlatformType == PlatformType.GoogleAds
+                    var isConnected = p.PlatformType is PlatformType.GoogleAds or PlatformType.MetaAds
                         ? p.Status == PlatformStatus.Connected && !string.IsNullOrEmpty(p.ExternalAccountId) && p.OAuthConnectionId.HasValue
                         : p.Status == PlatformStatus.Connected;
                     return new ClientPlatformDTO
