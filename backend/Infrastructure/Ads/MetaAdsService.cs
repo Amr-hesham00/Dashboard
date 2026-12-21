@@ -260,11 +260,12 @@ public sealed class MetaAdsService : IPlatformAdsService
                 or HttpStatusCode.GatewayTimeout;
         }
 
-        return exception is HttpRequestException;
+        return exception is HttpRequestException or TaskCanceledException { InnerException: TimeoutException };
     }
 
     public bool IsProviderException(Exception exception) =>
-        exception is MetaApiException or HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException;
+        exception is MetaApiException or HttpRequestException or JsonException or InvalidOperationException
+            or TaskCanceledException { InnerException: TimeoutException };
 
     public string ClassifyErrorCode(Exception exception)
     {

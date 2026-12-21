@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
@@ -725,5 +726,51 @@ public class Phase5MetaAdsSyncTests : IAsyncLifetime
         Assert.Equal(35, adSetPage.Leads);
         Assert.Equal(20, adSetPage.AdRow.Single().Purchases);
         Assert.Equal(35, adSetPage.AdRow.Single().Leads);
+    }
+
+    [Fact]
+    public void MetaAdsService_DistinguishesHttpTimeoutFromCallerCancellation()
+    {
+        var service = new MetaAdsService(
+            new HttpClient(new Mock<HttpMessageHandler>().Object),
+            _configuration,
+            Mock.Of<ILogger<MetaAdsService>>());
+
+        var callerCancel = new TaskCanceledException("Canceled by caller.");
+        Assert.False(service.IsProviderException(callerCancel));
+        Assert.False(service.IsTransientException(callerCancel));
+
+        var httpTimeout = new TaskCanceledException("Request timed out.", new TimeoutException());
+        Assert.True(service.IsProviderException(httpTimeout));
+        Assert.True(service.IsTransientException(httpTimeout));
+    }
+
+    [Fact]
+    public void CombinedKeyedDi_ResolvesBothGoogleAndMetaAdaptersAndServicesWithoutConflict()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(_configuration);
+        services.AddLogging();
+        services.AddHttpClient<GoogleOAuthAdapter>();
+        services.AddKeyedScoped<IPlatformOAuthAdapter, GoogleOAuthAdapter>(
+            PlatformType.GoogleAds,
+            (sp, _) => sp.GetRequiredService<GoogleOAuthAdapter>());
+        services.AddKeyedScoped<IPlatformAdsService, GoogleAdsService>(PlatformType.GoogleAds);
+        services.AddHttpClient<MetaOAuthAdapter>();
+        services.AddKeyedScoped<IPlatformOAuthAdapter, MetaOAuthAdapter>(
+            PlatformType.MetaAds,
+            (sp, _) => sp.GetRequiredService<MetaOAuthAdapter>());
+        services.AddHttpClient<MetaAdsService>();
+        services.AddKeyedScoped<IPlatformAdsService, MetaAdsService>(
+            PlatformType.MetaAds,
+            (sp, _) => sp.GetRequiredService<MetaAdsService>());
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        Assert.IsType<GoogleOAuthAdapter>(scope.ServiceProvider.GetKeyedService<IPlatformOAuthAdapter>(PlatformType.GoogleAds));
+        Assert.IsType<MetaOAuthAdapter>(scope.ServiceProvider.GetKeyedService<IPlatformOAuthAdapter>(PlatformType.MetaAds));
+        Assert.IsType<GoogleAdsService>(scope.ServiceProvider.GetKeyedService<IPlatformAdsService>(PlatformType.GoogleAds));
+        Assert.IsType<MetaAdsService>(scope.ServiceProvider.GetKeyedService<IPlatformAdsService>(PlatformType.MetaAds));
     }
 }
