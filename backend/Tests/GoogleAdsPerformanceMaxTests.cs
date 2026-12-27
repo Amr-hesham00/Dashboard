@@ -1,10 +1,12 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -29,7 +31,7 @@ public class GoogleAdsPerformanceMaxTests
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsPerformanceMaxTests()
     {
@@ -48,111 +50,25 @@ public class GoogleAdsPerformanceMaxTests
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
-    private sealed class PMaxTestableGoogleAdsService : GoogleAdsService
+    private TestGoogleAdsPlatformHarness CreatePMaxService(
+        IPlatformConnectionService connectionService,
+        IUnitOfWork unitOfWork)
     {
-        public Func<string, GoogleAdsAccountDetailsDto?> QueryAccountDetailsFunc { get; set; } =
-            customerId => new GoogleAdsAccountDetailsDto
+        var harness = new TestGoogleAdsPlatformHarness
+        {
+            QueryAccountDetailsFunc = customerId => new GoogleAdsAccountDetailsDto
             {
                 CustomerId = customerId,
                 DescriptiveName = "Test Google Ads Account",
                 CurrencyCode = "USD",
                 TimeZone = "America/New_York"
-            };
-
-        public Func<string, IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsCampaignRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAdGroupRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAdRecordDto>();
-
-        public Func<string, IReadOnlyList<GoogleAdsAssetGroupRecordDto>> QueryAssetGroupsFunc { get; set; } =
-            _ => Array.Empty<GoogleAdsAssetGroupRecordDto>();
-
-        public Func<string, DateOnly, DateOnly, Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>> QueryDailyMetricsFunc { get; set; } =
-            (_, _, _) => Task.FromResult<IReadOnlyList<GoogleAdsDailyMetricRecordDto>>(Array.Empty<GoogleAdsDailyMetricRecordDto>());
-
-        public Func<string, DateOnly, DateOnly, Task<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>>> QueryDailyAssetGroupMetricsFunc { get; set; } =
-            (_, _, _) => Task.FromResult<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>>(Array.Empty<GoogleAdsDailyAssetGroupMetricRecordDto>());
-
-        public PMaxTestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
-            IUnitOfWork unitOfWork,
-            IConfiguration configuration,
-            TimeProvider timeProvider,
-            ILogger<GoogleAdsService> logger)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
-        {
-        }
-
-        protected override Task<GoogleAdsAccountDetailsDto?> QueryAccountDetailsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAccountDetailsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsCampaignRecordDto>> QueryCampaignsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryCampaignsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdGroupRecordDto>> QueryAdGroupsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdGroupsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAdRecordDto>> QueryAdsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAdsFunc(customerId));
-
-        protected override Task<IReadOnlyList<GoogleAdsAssetGroupRecordDto>> QueryAssetGroupsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(QueryAssetGroupsFunc(customerId));
-
-        protected override async Task<IReadOnlyList<GoogleAdsDailyMetricRecordDto>> QueryDailyMetricsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            DateOnly startDate,
-            DateOnly endDate,
-            CancellationToken cancellationToken)
-        {
-            return await QueryDailyMetricsFunc(customerId, startDate, endDate);
-        }
-
-        protected override async Task<IReadOnlyList<GoogleAdsDailyAssetGroupMetricRecordDto>> QueryDailyAssetGroupMetricsAsync(
-            string refreshToken,
-            string? accessToken,
-            string customerId,
-            string? loginCustomerId,
-            DateOnly startDate,
-            DateOnly endDate,
-            CancellationToken cancellationToken)
-        {
-            return await QueryDailyAssetGroupMetricsFunc(customerId, startDate, endDate);
-        }
+            }
+        };
+        harness.AttachServices(connectionService, unitOfWork, _timeProvider);
+        return harness;
     }
 
     private static HttpMessageHandler CreateDefaultRefreshTokenHandler()
@@ -177,7 +93,7 @@ public class GoogleAdsPerformanceMaxTests
         return mockHttp.Object;
     }
 
-    private (AppDbContext Db, IUnitOfWork Uow, GoogleOAuthService OAuthService) CreateTestContext()
+    private (AppDbContext Db, IUnitOfWork Uow, PlatformConnectionService OAuthService) CreateTestContext()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -224,18 +140,19 @@ public class GoogleAdsPerformanceMaxTests
             dailyAssetGroupMetricsRepo);
 
         var httpClient = new HttpClient(CreateDefaultRefreshTokenHandler());
-        var oauthLogger = new Mock<ILogger<GoogleOAuthService>>().Object;
-
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            oauthLogger);
+            Mock.Of<ILogger<PlatformConnectionService>>());
 
-        return (db, uow, oauthService);
+        return (db, uow, connectionService);
     }
 
     private async Task<(Client Client, Platform Platform)> SeedConnectedClientAndPlatformAsync(
@@ -299,12 +216,7 @@ public class GoogleAdsPerformanceMaxTests
         var (db, uow, oauthService) = CreateTestContext();
         var (client, platform) = await SeedConnectedClientAndPlatformAsync(db, "1112223333");
 
-        var service = new PMaxTestableGoogleAdsService(
-            oauthService,
-            uow,
-            _configuration,
-            _timeProvider,
-            new Mock<ILogger<GoogleAdsService>>().Object);
+        var service = CreatePMaxService(oauthService, uow);
 
         // One Search Campaign and One Performance Max Campaign
         service.QueryCampaignsFunc = _ => new List<GoogleAdsCampaignRecordDto>
@@ -478,12 +390,7 @@ public class GoogleAdsPerformanceMaxTests
         var (db, uow, oauthService) = CreateTestContext();
         var (client, platform) = await SeedConnectedClientAndPlatformAsync(db, "2223334444");
 
-        var service = new PMaxTestableGoogleAdsService(
-            oauthService,
-            uow,
-            _configuration,
-            _timeProvider,
-            new Mock<ILogger<GoogleAdsService>>().Object);
+        var service = CreatePMaxService(oauthService, uow);
 
         service.QueryCampaignsFunc = _ => new List<GoogleAdsCampaignRecordDto>
         {
@@ -546,12 +453,7 @@ public class GoogleAdsPerformanceMaxTests
         var (db, uow, oauthService) = CreateTestContext();
         var (client, platform) = await SeedConnectedClientAndPlatformAsync(db, "3334445555");
 
-        var service = new PMaxTestableGoogleAdsService(
-            oauthService,
-            uow,
-            _configuration,
-            _timeProvider,
-            new Mock<ILogger<GoogleAdsService>>().Object);
+        var service = CreatePMaxService(oauthService, uow);
 
         service.QueryCampaignsFunc = _ => new List<GoogleAdsCampaignRecordDto>
         {

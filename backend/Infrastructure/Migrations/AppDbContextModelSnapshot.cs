@@ -101,6 +101,12 @@ namespace Dashboard.Infrastructure.Migrations
                     b.Property<int>("Impressions")
                         .HasColumnType("int");
 
+                    b.Property<int?>("Leads")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("Purchases")
+                        .HasColumnType("int");
+
                     b.Property<double>("Revenue")
                         .HasColumnType("float");
 
@@ -606,6 +612,9 @@ namespace Dashboard.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("LastBackfillAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<DateOnly?>("LastCompletedChunkEndDate")
+                        .HasColumnType("date");
+
                     b.Property<string>("LastSyncError")
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
@@ -632,9 +641,24 @@ namespace Dashboard.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTimeOffset?>("SyncLockExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("SyncLockToken")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly?>("SyncRangeEndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("SyncRangeStartDate")
+                        .HasColumnType("date");
+
                     b.Property<string>("TimeZone")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("UnrecoveredSyncGapsJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.HasKey("Id");
 

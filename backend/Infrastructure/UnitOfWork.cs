@@ -1,6 +1,7 @@
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Repositories;
 using Dashboard.Infrastructure.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace Dashboard.Infrastructure;
 public class UnitOfWork : IUnitOfWork
@@ -106,6 +107,28 @@ public class UnitOfWork : IUnitOfWork
     public async Task Complete()
     {
         await _context.SaveChangesAsync();
+    }
+
+    public async Task ExecuteInTransactionAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken = default)
+    {
+        var strategy = _context.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async ct =>
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+            try
+            {
+                await operation(ct);
+                await transaction.CommitAsync(ct);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                _context.ChangeTracker.Clear();
+                throw;
+            }
+        }, cancellationToken);
     }
 
     public void Dispose()

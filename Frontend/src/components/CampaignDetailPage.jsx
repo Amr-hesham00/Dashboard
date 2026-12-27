@@ -46,11 +46,12 @@ function renderPlatformLogo(platformKey) {
   const key = String(platformKey || '').toLowerCase();
   if (key === 'meta') return <img src={metaIcon} alt="Meta" width={18} height={18} style={{ objectFit: 'contain' }} />;
   if (key === 'google') return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24">
-      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-      <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid">
+      <g>
+        <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+        <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+        <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+      </g>
     </svg>
   );
   if (key === 'snapchat') return (
@@ -286,6 +287,8 @@ export default function CampaignDetailPage() {
             impressions: Number(as.impressions) || 0,
             clicks: Number(as.clicks) || 0,
             conversions: Number(as.conversions) || 0,
+            purchases: as.purchases != null ? Number(as.purchases) : null,
+            leads: as.leads != null ? Number(as.leads) : null,
             cpa: Number(as.cpa) || 0,
             revenue: Number(as.revenue) || 0,
             roas: Number(as.roas) || 0,
@@ -901,7 +904,15 @@ export default function CampaignDetailPage() {
                         <td className="text-end fw-bold text-danger text-nowrap" style={{ fontSize: '0.88rem' }}>{currSymbol}{as.spend.toLocaleString()}</td>
                         <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{(as.impressions / 1000).toFixed(0)}K</td>
                         <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{(as.clicks / 1000).toFixed(1)}K</td>
-                        <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>{as.conversions.toLocaleString()}</td>
+                        <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>
+                          <div>{as.conversions.toLocaleString()}</div>
+                          {(as.purchases != null || as.leads != null) && (
+                            <div className="d-flex justify-content-end gap-1 mt-0.5 flex-wrap" style={{ fontSize: '0.66rem' }}>
+                              {as.purchases != null && <span className="badge bg-success-subtle text-success-emphasis px-1 py-0">P: {as.purchases.toLocaleString()}</span>}
+                              {as.leads != null && <span className="badge bg-info-subtle text-info-emphasis px-1 py-0">L: {as.leads.toLocaleString()}</span>}
+                            </div>
+                          )}
+                        </td>
                         <td className="text-end text-body fw-semibold" style={{ fontSize: '0.85rem' }}>{currSymbol}{Number(as.cpa).toFixed(2)}</td>
                         <td className="text-end fw-semibold text-success text-nowrap" style={{ fontSize: '0.88rem' }}>{currSymbol}{as.revenue.toLocaleString()}</td>
                         <td className="text-center">

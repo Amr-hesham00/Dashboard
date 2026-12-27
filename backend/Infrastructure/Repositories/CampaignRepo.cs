@@ -22,6 +22,7 @@ public class CampaignRepo : GenericRepo<Campaign>, ICampaignRepo
     public async Task<IEnumerable<Campaign>> GetByPlatformAsync(int clientId, int platformid, DateOnly startDate, DateOnly endDate)
     {
         return await dbset.AsNoTracking()
+            .AsSplitQuery()
             .Include(x => x.Platform)
             .Include(x => x.AdSets)
                 .ThenInclude(x => x.Ads)
@@ -36,6 +37,7 @@ public class CampaignRepo : GenericRepo<Campaign>, ICampaignRepo
     public async Task<IEnumerable<Campaign>> GetByClientIdAsync(int clientId, DateOnly startDate, DateOnly endDate)
     {
         return await dbset.AsNoTracking()
+            .AsSplitQuery()
             .Include(x => x.Platform)
             .Include(x => x.AdSets)
                 .ThenInclude(x => x.Ads)

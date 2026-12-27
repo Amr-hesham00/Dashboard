@@ -20,6 +20,8 @@ public class AdDTO
     public int Impressions { get; set; }
     public int Clicks { get; set; }
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double Spend { get; set; }
     public double Revenue { get; set; }
 
@@ -58,6 +60,8 @@ public class AdSetPageDTO
 
     // KPI
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double Spend { get; set; }
     public double Revenue { get; set; }
     public double CTR { get; set; }
@@ -87,6 +91,8 @@ public class ChartPoint
     public double Spend { get; set; }
     public double Revenue { get; set; }
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double ROAS { get; set; }
     public double CPA { get; set; }
     public double CTR { get; set; }
@@ -106,6 +112,8 @@ public class TableRow
     public int Impressions { get; set; }
     public int Clicks { get; set; }
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double CPA { get; set; }
     public double Revenue { get; set; }
     public double ROAS { get; set; }

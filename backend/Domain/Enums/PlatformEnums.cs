@@ -12,3 +12,10 @@ public enum PlatformType
     TikTokAds,
     SnapchatAds,
 }
+public enum SyncStatus
+{
+    InProgress,
+    Succeeded,
+    PartiallySucceeded,
+    Failed
+}

@@ -16,14 +16,62 @@ import {
   invalidateClientsCache,
 } from '../api/clients';
 import {
-  connectGoogleAdsApi,
-  disconnectClientGoogleAdsApi,
-  disconnectGoogleAdsApi,
-  getGoogleAdsStatusApi,
-  getGoogleAdsAccountsApi,
-  selectGoogleAdsAccountApi,
-  syncGoogleAdsPlatformApi,
-} from '../api/googleAds';
+  connectIntegrationApi,
+  disconnectClientIntegrationApi,
+  disconnectIntegrationApi,
+  getIntegrationStatusApi,
+  getIntegrationAccountsApi,
+  selectIntegrationAccountApi,
+  syncIntegrationPlatformApi,
+} from '../api/integrations';
+
+const OAUTH_PLATFORMS = {
+  google: {
+    key: 'google',
+    slug: 'google-ads',
+    name: 'Google Ads',
+    providerName: 'Google',
+    accountLabel: 'Google Ads Account',
+    pendingClientIdKey: 'pending_google_client_id',
+    pendingClientKey: 'pending_google_client',
+    platformTypeEnum: 0,
+    platformTypeName: 'GoogleAds',
+    supportsSync: true,
+    normalizeId: (id) => String(id || '').replace(/-/g, ''),
+  },
+  meta: {
+    key: 'meta',
+    slug: 'meta-ads',
+    name: 'Meta Ads',
+    providerName: 'Meta',
+    accountLabel: 'Meta Ad Account',
+    pendingClientIdKey: 'pending_meta_client_id',
+    pendingClientKey: 'pending_meta_client',
+    platformTypeEnum: 1,
+    platformTypeName: 'MetaAds',
+    supportsSync: true,
+    normalizeId: (id) => String(id || '').trim().replace(/^act_/i, ''),
+  },
+};
+
+const getOAuthPlatformFromParam = (rawPlatform) => {
+  const normalized = String(rawPlatform || '').trim().toLowerCase().replace(/[-_]/g, '');
+  if (normalized === 'metaads' || normalized === 'meta') return 'meta';
+  if (!normalized || normalized === 'googleads' || normalized === 'google') return 'google';
+  return null;
+};
+
+const formatDisplayAccountId = (platformKey, rawId) => {
+  const value = String(rawId || '').trim();
+  if (!value) return '';
+  if (platformKey === 'google' && value.length === 10 && !value.includes('-')) {
+    return `${value.slice(0, 3)}-${value.slice(3, 6)}-${value.slice(6)}`;
+  }
+  if (platformKey === 'meta' && !/^act_/i.test(value)) {
+    return `act_${value}`;
+  }
+  return value;
+};
 const DEFAULT_CLIENT_TARGETS = {
   targetRoas: 4.0,
   targetCpa: 50.0,
@@ -61,11 +109,12 @@ const AD_PLATFORMS = [
     color: '#4285F4',
     bgSubtle: 'rgba(66, 133, 244, 0.08)',
     icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">
-        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 -13 256 256" preserveAspectRatio="xMidYMid">
+        <g>
+          <path d="M5.888,166.405103 L90.88,20.9 C101.676138,27.2558621 156.115862,57.3844138 164.908138,63.1135172 L79.9161379,208.627448 C70.6206897,220.906621 -5.888,185.040138 5.888,166.396276 L5.888,166.405103 Z" fill="#FBBC04" />
+          <path d="M250.084224,166.401789 L165.092224,20.9055131 C153.210293,1.13172 127.619121,-6.05393517 106.600638,5.62496138 C85.582155,17.3038579 79.182155,42.4624786 91.0640861,63.1190303 L176.056086,208.632961 C187.938017,228.397927 213.52919,235.583582 234.547672,223.904686 C254.648086,212.225789 261.966155,186.175582 250.084224,166.419444 L250.084224,166.401789 Z" fill="#4285F4" />
+          <ellipse fill="#34A853" cx="42.6637241" cy="187.924414" rx="42.6637241" ry="41.6044138" />
+        </g>
       </svg>
     ),
   },
@@ -127,21 +176,58 @@ export default function ClientsPage() {
   const [platformsState, setPlatformsState] = useState({});
   const [connectingPlatform, setConnectingPlatform] = useState('');
   const [syncingPlatform, setSyncingPlatform] = useState('');
-  const [toastMsg, setToastMsg] = useState('');
-  const [googleStatus, setGoogleStatus] = useState({ connected: false, linkedAccounts: [] });
+  const [toasts, setToasts] = useState([]);
+  const toastIdRef = useRef(0);
+  const removeToast = (id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
+  const addToast = (message, type = 'success') => {
+    if (!message) return;
+    const id = ++toastIdRef.current;
+    setToasts((prev) => [...prev, { id, type, message }]);
+    setTimeout(() => removeToast(id), 7000);
+  };
+  const [oauthStatus, setOauthStatus] = useState({
+    google: { connected: false, linkedAccounts: [] },
+    meta: { connected: false, linkedAccounts: [] },
+  });
+  const [activeOAuthPlatformKey, setActiveOAuthPlatformKey] = useState('google');
+  const [disconnectOAuthPlatformKey, setDisconnectOAuthPlatformKey] = useState('google');
+  const activeOAuthConfig = OAUTH_PLATFORMS[activeOAuthPlatformKey] || OAUTH_PLATFORMS.google;
+  const disconnectOAuthConfig = OAUTH_PLATFORMS[disconnectOAuthPlatformKey] || OAUTH_PLATFORMS.google;
   const [googleConnecting, setGoogleConnecting] = useState(false);
-  const [googleToast, setGoogleToast] = useState(null);
   const [showGoogleAccountsModal, setShowGoogleAccountsModal] = useState(false);
   const [googleAccountsLoading, setGoogleAccountsLoading] = useState(false);
   const [googleAccountsError, setGoogleAccountsError] = useState('');
   const [googleAccounts, setGoogleAccounts] = useState([]);
-  const [expandedMccs, setExpandedMccs] = useState({});
   const [selectedGoogleCustomerId, setSelectedGoogleCustomerId] = useState('');
   const [selectedGoogleClientId, setSelectedGoogleClientId] = useState('');
   const [associatingGoogleAccount, setAssociatingGoogleAccount] = useState(false);
   const [pendingGoogleConfirm, setPendingGoogleConfirm] = useState(null);
+  const [pendingDisconnectPlatform, setPendingDisconnectPlatform] = useState(null);
   const [showDisconnectOAuthConfirm, setShowDisconnectOAuthConfirm] = useState(false);
   const [disconnectingOAuth, setDisconnectingOAuth] = useState(false);
+  const googleConnectAttemptRef = useRef(0);
+  const googleRedirectingRef = useRef(false);
+
+  const resetGoogleConnectingState = () => {
+    googleConnectAttemptRef.current += 1;
+    googleRedirectingRef.current = false;
+    setGoogleConnecting(false);
+    setConnectingPlatform('');
+    try {
+      Object.values(OAUTH_PLATFORMS).forEach((cfg) => {
+        sessionStorage.removeItem(cfg.pendingClientIdKey);
+        sessionStorage.removeItem(cfg.pendingClientKey);
+      });
+    } catch { }
+  };
+
+  const closeConnectModal = () => {
+    resetGoogleConnectingState();
+    setPendingDisconnectPlatform(null);
+    setConnectClient(null);
+  };
   const [activeDropdownClient, setActiveDropdownClient] = useState(null);
   const [dropdownPos, setDropdownPos] = useState({ top: 0, right: 0 });
 
@@ -181,34 +267,35 @@ export default function ClientsPage() {
       clientObj.platforms.forEach((p) => {
         const key = String(p.key || p.platformType || '').toLowerCase().replace('ads', '');
         if (!map[key]) return;
-        const isConnected =
-          key === 'google'
-            ? Boolean(p.accountId && (p.connected ?? (p.status === 'Connected')))
-            : Boolean(p.connected ?? (p.status === 'Connected'));
-        const rawId = p.accountId || '';
-        const formattedId =
-          key === 'google' && rawId.length === 10 && !rawId.includes('-')
-            ? `${rawId.slice(0, 3)}-${rawId.slice(3, 6)}-${rawId.slice(6)}`
-            : rawId;
+        const isOAuthPlatform = Boolean(OAUTH_PLATFORMS[key]);
+        const isConnected = isOAuthPlatform
+          ? Boolean(p.accountId && (p.connected ?? (p.status === 'Connected')))
+          : Boolean(p.connected ?? (p.status === 'Connected'));
+        const formattedId = formatDisplayAccountId(key, p.accountId || '');
         map[key] = {
           connected: isConnected,
-          accountId: isConnected ? formattedId : '',
-          accountName: isConnected ? (p.accountName || '') : '',
+          accountId: isConnected || isOAuthPlatform ? formattedId : '',
+          accountName: isConnected || isOAuthPlatform ? (p.accountName || '') : '',
         };
       });
     }
 
-    if (clientId && googleStatus?.connected && Array.isArray(googleStatus.linkedAccounts)) {
-      const linkedAssoc = googleStatus.linkedAccounts.find(
-        (a) => String(a.clientId) === String(clientId)
-      );
-      if (linkedAssoc?.customerId) {
-        map.google = {
-          connected: true,
-          accountId: linkedAssoc.formattedCustomerId || linkedAssoc.customerId,
-          accountName: linkedAssoc.accountName || map.google.accountName || '',
-        };
-      }
+    if (clientId) {
+      Object.values(OAUTH_PLATFORMS).forEach((cfg) => {
+        const statusEntry = oauthStatus[cfg.key];
+        if (!statusEntry?.connected || !Array.isArray(statusEntry.linkedAccounts)) return;
+        const linkedAssoc = statusEntry.linkedAccounts.find(
+          (a) => String(a.clientId) === String(clientId)
+        );
+        const linkedAccountId = linkedAssoc?.externalAccountId || linkedAssoc?.customerId;
+        if (linkedAccountId) {
+          map[cfg.key] = {
+            connected: true,
+            accountId: linkedAssoc.formattedAccountId || linkedAssoc.formattedCustomerId || formatDisplayAccountId(cfg.key, linkedAccountId),
+            accountName: linkedAssoc.accountName || map[cfg.key].accountName || '',
+          };
+        }
+      });
     }
 
     return map;
@@ -398,8 +485,7 @@ export default function ClientsPage() {
       await updateClientTargetsApi(targetClient.id, sanitizedTargets);
       invalidateClientsCache();
       setShowTargetModal(false);
-      setToastMsg(`Targets for ${targetClient.companyName} updated successfully!`);
-      setTimeout(() => setToastMsg(''), 3000);
+      addToast(`Targets for ${targetClient.companyName} updated successfully!`, 'success');
       await loadData();
     } catch (err) {
       setTargetError(err.message || 'Failed to save client target settings.');
@@ -468,8 +554,10 @@ export default function ClientsPage() {
       setUsers(userList || []);
       if (Array.isArray(statusList) && statusList.length) setStatuses(statusList);
       if (Array.isArray(currList) && currList.length) setCurrencies(currList);
+      return normalizedClients;
     } catch (err) {
       setError(err.message || 'Failed to load client records.');
+      return [];
     } finally {
       setLoading(false);
     }
@@ -507,62 +595,125 @@ export default function ClientsPage() {
   };
 
   useEffect(() => {
-    loadData();
+    const clientsPromise = loadData();
 
-    // Check for Google OAuth callback redirect parameters
+    // Check for OAuth callback redirect parameters (generic ?auth=&platform= and legacy ?googleAuth=)
     const searchParams = new URLSearchParams(window.location.search);
-    const googleAuth = searchParams.get('googleAuth');
+    const genericAuth = searchParams.get('auth');
+    const callbackPlatformKey = searchParams.get('googleAuth')
+      ? 'google'
+      : getOAuthPlatformFromParam(searchParams.get('platform'));
+    const authResult = searchParams.get('googleAuth') || genericAuth;
     const errorCode = searchParams.get('errorCode');
     const callbackMessage = searchParams.get('message');
 
-    getGoogleAdsStatusApi()
-      .then((status) => {
-        if (status) {
-          setGoogleStatus({
-            connected: Boolean(status.connected),
-            linkedAccounts: status.linkedAccounts || [],
-          });
-        }
-      })
-      .catch(() => { });
+    Object.values(OAUTH_PLATFORMS).forEach((cfg) => {
+      getIntegrationStatusApi(cfg.slug)
+        .then((status) => {
+          if (status) {
+            setOauthStatus((prev) => ({
+              ...prev,
+              [cfg.key]: {
+                connected: Boolean(status.connected),
+                linkedAccounts: status.linkedAccounts || [],
+              },
+            }));
+          }
+        })
+        .catch(() => { });
+    });
 
-    if (googleAuth === 'success') {
-      setGoogleStatus((prev) => ({ ...prev, connected: true }));
-      setGoogleToast({
-        type: 'success',
-        message: callbackMessage || 'Google Ads authorized successfully! Select a Google Ads advertiser account to associate with your Client.',
-      });
+    if (callbackPlatformKey && authResult === 'success') {
+      const cfg = OAUTH_PLATFORMS[callbackPlatformKey];
+      setOauthStatus((prev) => ({
+        ...prev,
+        [cfg.key]: { ...(prev[cfg.key] || { linkedAccounts: [] }), connected: true },
+      }));
+      addToast(
+        callbackMessage || `${cfg.name} authorized successfully! Select an advertising account to associate with your Client.`,
+        'success'
+      );
       window.history.replaceState({}, document.title, window.location.pathname);
       let pendingClientId = null;
+      let pendingClientObj = null;
       try {
-        pendingClientId = sessionStorage.getItem('pending_google_client_id');
-        sessionStorage.removeItem('pending_google_client_id');
+        pendingClientId = sessionStorage.getItem(cfg.pendingClientIdKey);
+        const rawClient = sessionStorage.getItem(cfg.pendingClientKey);
+        if (rawClient) {
+          pendingClientObj = JSON.parse(rawClient);
+        }
+        sessionStorage.removeItem(cfg.pendingClientIdKey);
+        sessionStorage.removeItem(cfg.pendingClientKey);
       } catch { }
-      openGoogleAccountsModal(pendingClientId ? { id: Number(pendingClientId) } : null);
-    } else if (googleAuth === 'error') {
+
+      if (pendingClientObj?.companyName) {
+        setConnectClient(pendingClientObj);
+        setPlatformsState(getClientPlatformsData(pendingClientObj));
+      }
+
+      const initialTarget =
+        pendingClientObj || (pendingClientId ? { id: Number(pendingClientId) } : null);
+      openOAuthAccountsModal(cfg.key, initialTarget);
+
+      if (pendingClientId) {
+        clientsPromise.then((loadedClients) => {
+          const matched = (loadedClients || []).find(
+            (c) => String(c.id) === String(pendingClientId)
+          );
+          if (matched) {
+            setConnectClient(matched);
+            setPlatformsState(getClientPlatformsData(matched));
+          }
+        });
+      }
+    } else if (callbackPlatformKey && authResult === 'error') {
+      const cfg = OAUTH_PLATFORMS[callbackPlatformKey];
+      resetGoogleConnectingState();
       if (errorCode === 'already_connected') {
-        setGoogleStatus({ connected: true });
+        setOauthStatus((prev) => ({
+          ...prev,
+          [cfg.key]: { ...(prev[cfg.key] || { linkedAccounts: [] }), connected: true },
+        }));
       }
       const errorMap = {
-        already_connected: 'Your account is already connected to Google Ads. Reconnecting is not allowed.',
-        access_denied: 'Google authorization was canceled or permission was declined.',
-        missing_refresh_token: 'Google did not return a refresh token for this account. Please re-authorize and ensure consent is granted.',
+        already_connected: `Your account is already connected to ${cfg.name}. Reconnecting is not allowed.`,
+        access_denied: `${cfg.providerName} authorization was canceled or permission was declined.`,
+        missing_refresh_token: `${cfg.providerName} did not return a refresh token for this account. Please re-authorize and ensure consent is granted.`,
         invalid_grant: 'The authorization code was invalid, expired, or already used. Please try connecting again.',
         invalid_state: 'Security verification failed (state mismatch or session expired). Please try connecting again.',
-        scope_not_granted: 'The Google Ads permission was not granted. Please ensure the Google Ads scope is checked during consent.',
-        not_configured: 'Google OAuth is not configured on the server.',
-        redirect_uri_mismatch: 'Redirect URI mismatch with Google Cloud Console configuration.',
+        scope_not_granted: `Required ${cfg.name} permissions were not granted. Please ensure all requested permissions are checked during consent.`,
+        not_configured: `${cfg.providerName} OAuth is not configured on the server.`,
+        redirect_uri_mismatch: `Redirect URI mismatch with ${cfg.providerName} app configuration.`,
         admin_policy_enforced: 'Google Workspace policy prevented authorization.',
         org_internal: 'This application is restricted to internal organization accounts.',
         disallowed_useragent: 'This browser environment is not supported by Google OAuth.',
         deleted_client: 'The Google OAuth client is no longer available.',
       };
-      setGoogleToast({
-        type: 'error',
-        message: callbackMessage || errorMap[errorCode] || 'Failed to complete Google Ads authorization. Please try again.',
-      });
+      addToast(
+        callbackMessage || errorMap[errorCode] || `Failed to complete ${cfg.name} authorization. Please try again.`,
+        'error'
+      );
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+
+    const handlePageReturn = (e) => {
+      if (e?.persisted || googleRedirectingRef.current) {
+        resetGoogleConnectingState();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && googleRedirectingRef.current) {
+        resetGoogleConnectingState();
+      }
+    };
+    window.addEventListener('pageshow', handlePageReturn);
+    window.addEventListener('focus', handlePageReturn);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pageshow', handlePageReturn);
+      window.removeEventListener('focus', handlePageReturn);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   const openCreateModal = () => {
@@ -714,7 +865,20 @@ export default function ClientsPage() {
   };
 
   // ─── Platform Connect Handlers ──────────────────────────────────
-  const openGoogleAccountsModal = async (clientForAssociation = null) => {
+  const findExistingClientPlatform = (clientObj, cfg) =>
+    clientObj?.platforms?.find(
+      (p) =>
+        p.key === cfg.key ||
+        p.platformType === cfg.platformTypeEnum ||
+        p.platformType === cfg.platformTypeName
+    );
+
+  const openOAuthAccountsModal = async (platformKey, clientForAssociation = null) => {
+    const cfg = OAUTH_PLATFORMS[platformKey] || OAUTH_PLATFORMS.google;
+    setActiveOAuthPlatformKey(cfg.key);
+    setGoogleConnecting(false);
+    setConnectingPlatform('');
+    googleRedirectingRef.current = false;
     const defaultClientId =
       clientForAssociation?.id ??
       clientForAssociation?.clientId ??
@@ -730,48 +894,75 @@ export default function ClientsPage() {
     setShowGoogleAccountsModal(true);
     setGoogleAccountsLoading(true);
 
+    const targetClientObj =
+      clientForAssociation ||
+      clients.find((c) => String(c.id ?? c.clientId) === String(defaultClientId)) ||
+      (connectClient && String(connectClient.id ?? connectClient.clientId) === String(defaultClientId) ? connectClient : null);
+    const existingPlat = findExistingClientPlatform(targetClientObj, cfg);
+    const lockedAccountId = cfg.normalizeId(existingPlat?.accountId);
+
     try {
-      const discovery = await getGoogleAdsAccountsApi();
+      const discovery = await getIntegrationAccountsApi(cfg.slug);
       const accountsList = discovery?.accounts || [];
       setGoogleAccounts(accountsList);
-      setGoogleStatus((prev) => ({ ...prev, connected: true }));
+      setOauthStatus((prev) => ({
+        ...prev,
+        [cfg.key]: { ...(prev[cfg.key] || { linkedAccounts: [] }), connected: true },
+      }));
 
-      // Pre-select the client's existing account if linked, or the first unlinked selectable Advertiser account
-      const existingForClient = accountsList.find(
-        (a) => !a.isManager && a.canSelect !== false && String(a.associatedClientId) === String(defaultClientId)
-      );
-      const firstUnlinkedAdvertiser = accountsList.find(
-        (a) => !a.isManager && a.canSelect !== false && !a.associatedClientId
-      );
-      const firstAdvertiser =
-        existingForClient ||
-        firstUnlinkedAdvertiser ||
-        accountsList.find((a) => !a.isManager && a.canSelect !== false);
-      if (firstAdvertiser) {
-        setSelectedGoogleCustomerId(firstAdvertiser.customerId);
+      if (lockedAccountId) {
+        const originalAccount = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && cfg.normalizeId(a.externalAccountId || a.customerId) === lockedAccountId
+        );
+        if (originalAccount) {
+          setSelectedGoogleCustomerId(originalAccount.externalAccountId || originalAccount.customerId);
+        } else {
+          setSelectedGoogleCustomerId('');
+          setGoogleAccountsError(
+            `This client is permanently linked to ${cfg.name} account ${existingPlat?.accountId || lockedAccountId}, which was not found under your current ${cfg.providerName} connection.`
+          );
+        }
+      } else {
+        // Pre-select the client's existing account if linked, or the first unlinked selectable Advertiser account
+        const existingForClient = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && String(a.associatedClientId) === String(defaultClientId)
+        );
+        const firstUnlinkedAdvertiser = accountsList.find(
+          (a) => !a.isManager && a.canSelect !== false && !a.associatedClientId
+        );
+        const firstAdvertiser =
+          existingForClient ||
+          firstUnlinkedAdvertiser ||
+          accountsList.find((a) => !a.isManager && a.canSelect !== false);
+        if (firstAdvertiser) {
+          setSelectedGoogleCustomerId(firstAdvertiser.externalAccountId || firstAdvertiser.customerId);
+        }
       }
     } catch (err) {
-      setGoogleAccountsError(err.message || 'Failed to discover accessible Google Ads accounts.');
+      setGoogleAccountsError(err.message || `Failed to discover accessible ${cfg.name} accounts.`);
     } finally {
       setGoogleAccountsLoading(false);
     }
   };
 
-  // Step 1: Validate selection and open confirmation dialog containing Client name and Google Ads account ID
+  // Step 1: Validate selection and open confirmation dialog containing Client name and ad account ID
   const handleAssociateGoogleAdsAccount = (e) => {
     if (e) e.preventDefault();
+    const cfg = activeOAuthConfig;
     if (!selectedGoogleClientId) {
       setGoogleAccountsError('Please select a Dashboard Client.');
       return;
     }
     if (!selectedGoogleCustomerId) {
-      setGoogleAccountsError('Please select a Google Ads Advertiser account.');
+      setGoogleAccountsError(`Please select a ${cfg.name} account.`);
       return;
     }
 
-    const chosenAccount = googleAccounts.find((a) => a.customerId === selectedGoogleCustomerId);
+    const chosenAccount = googleAccounts.find(
+      (a) => (a.externalAccountId || a.customerId) === selectedGoogleCustomerId
+    );
     if (chosenAccount?.isManager) {
-      setGoogleAccountsError('Manager (MCC) accounts cannot be selected as an advertising client. Please select an Advertiser account.');
+      setGoogleAccountsError('Manager accounts cannot be selected as an advertising client. Please select an Advertiser account.');
       return;
     }
 
@@ -779,187 +970,224 @@ export default function ClientsPage() {
       clients.find((c) => String(c.id) === String(selectedGoogleClientId)) ||
       (connectClient && String(connectClient.id) === String(selectedGoogleClientId) ? connectClient : null);
 
-    const existingGooglePlat = targetClientObj?.platforms?.find(
-      (p) => p.key === 'google' || p.platformType === 0 || p.platformType === 'GoogleAds'
-    );
-    const existingLinkedAssoc = googleStatus?.linkedAccounts?.find(
+    const existingPlat = findExistingClientPlatform(targetClientObj, cfg);
+    const existingLinkedAssoc = oauthStatus[cfg.key]?.linkedAccounts?.find(
       (a) => String(a.clientId) === String(selectedGoogleClientId)
     );
     const existingAccountId =
+      existingLinkedAssoc?.formattedAccountId ||
       existingLinkedAssoc?.formattedCustomerId ||
+      existingLinkedAssoc?.externalAccountId ||
       existingLinkedAssoc?.customerId ||
-      existingGooglePlat?.accountId ||
+      existingPlat?.accountId ||
       '';
+
+    if (
+      existingAccountId &&
+      cfg.normalizeId(existingAccountId) !== cfg.normalizeId(selectedGoogleCustomerId)
+    ) {
+      setGoogleAccountsError(
+        `This client is permanently linked to ${cfg.name} account ${existingAccountId} and cannot be changed to a different account.`
+      );
+      return;
+    }
 
     setGoogleAccountsError('');
     setPendingGoogleConfirm({
+      platformKey: cfg.key,
       clientId: Number(selectedGoogleClientId),
       clientName: targetClientObj?.companyName || `Client #${selectedGoogleClientId}`,
+      clientLogo: targetClientObj?.logo || null,
       customerId: selectedGoogleCustomerId,
-      formattedCustomerId: chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
-      accountName: chosenAccount?.descriptiveName || `Google Ads Account (${selectedGoogleCustomerId})`,
-      existingAccountId:
-        existingAccountId &&
-          existingAccountId.replace(/-/g, '') !== String(selectedGoogleCustomerId).replace(/-/g, '')
-          ? existingAccountId
-          : null,
+      formattedCustomerId: chosenAccount?.formattedAccountId || chosenAccount?.formattedCustomerId || selectedGoogleCustomerId,
+      accountName: chosenAccount?.accountName || chosenAccount?.descriptiveName || `${cfg.name} Account (${selectedGoogleCustomerId})`,
+      existingAccountId: null,
     });
   };
 
   // Step 2: Persist association only after explicit user confirmation
   const confirmAssociateGoogleAdsAccount = async () => {
     if (!pendingGoogleConfirm) return;
+    const cfg = OAUTH_PLATFORMS[pendingGoogleConfirm.platformKey] || activeOAuthConfig;
     setAssociatingGoogleAccount(true);
     setGoogleAccountsError('');
     try {
-      const result = await selectGoogleAdsAccountApi(
+      const result = await selectIntegrationAccountApi(
+        cfg.slug,
         pendingGoogleConfirm.clientId,
         pendingGoogleConfirm.customerId
       );
       const assoc = result?.association;
-      if (assoc?.platformId && assoc?.clientId) {
-        syncGoogleAdsPlatformApi(assoc.clientId, assoc.platformId).catch((e) => {
-          console.warn('Initial Google Ads sync background error:', e);
+      if (cfg.supportsSync && assoc?.platformId && assoc?.clientId) {
+        syncIntegrationPlatformApi(cfg.slug, assoc.clientId, assoc.platformId).catch((e) => {
+          console.warn(`Initial ${cfg.name} sync background error:`, e);
+          if (!e?.inProgress) {
+            addToast(
+              e?.message || `Connected ${assoc?.clientName || pendingGoogleConfirm.clientName}, but initial ${cfg.name} data sync failed.`,
+              'error'
+            );
+          }
         });
       }
       setPendingGoogleConfirm(null);
       setShowGoogleAccountsModal(false);
       await loadData();
-      const status = await getGoogleAdsStatusApi().catch(() => null);
+      const status = await getIntegrationStatusApi(cfg.slug).catch(() => null);
       if (status) {
-        setGoogleStatus({
-          connected: Boolean(status.connected),
-          linkedAccounts: status.linkedAccounts || [],
-        });
-      }
-      if (connectClient && String(connectClient.id) === String(pendingGoogleConfirm.clientId)) {
-        setPlatformsState((prev) => ({
+        setOauthStatus((prev) => ({
           ...prev,
-          google: {
-            ...(prev.google || {}),
-            connected: true,
-            accountId: assoc?.formattedCustomerId || assoc?.customerId || pendingGoogleConfirm.formattedCustomerId,
-            accountName: assoc?.accountName || pendingGoogleConfirm.accountName,
-            lastSync: 'Connected',
-            autoSync: true,
+          [cfg.key]: {
+            connected: Boolean(status.connected),
+            linkedAccounts: status.linkedAccounts || [],
           },
         }));
       }
-      setGoogleToast({
-        type: 'success',
-        message:
-          result?.message ||
-          `Google Ads account ${assoc?.formattedCustomerId || pendingGoogleConfirm.formattedCustomerId} associated with ${assoc?.clientName || pendingGoogleConfirm.clientName}!`,
-      });
+      const assocFormattedId =
+        assoc?.formattedAccountId ||
+        assoc?.formattedCustomerId ||
+        assoc?.externalAccountId ||
+        assoc?.customerId ||
+        pendingGoogleConfirm.formattedCustomerId;
+      if (connectClient && String(connectClient.id) === String(pendingGoogleConfirm.clientId)) {
+        setPlatformsState((prev) => ({
+          ...prev,
+          [cfg.key]: {
+            ...(prev[cfg.key] || {}),
+            connected: true,
+            accountId: assocFormattedId,
+            accountName: assoc?.accountName || pendingGoogleConfirm.accountName,
+            lastSync: 'Connected',
+            autoSync: cfg.supportsSync,
+          },
+        }));
+      }
+      addToast(
+        result?.message ||
+        `${cfg.name} account ${assocFormattedId} associated with ${assoc?.clientName || pendingGoogleConfirm.clientName}!`,
+        'success'
+      );
     } catch (err) {
-      setGoogleAccountsError(err.message || 'Failed to associate Google Ads account with the selected Client.');
+      setGoogleAccountsError(err.message || `Failed to associate ${cfg.name} account with the selected Client.`);
       setPendingGoogleConfirm(null);
     } finally {
       setAssociatingGoogleAccount(false);
     }
   };
 
-  const handleConnectGoogleAds = async (clientContext = null) => {
+  const handleConnectOAuthPlatform = async (platformKey, clientContext = null) => {
+    const cfg = OAUTH_PLATFORMS[platformKey];
+    if (!cfg) return;
     const targetClient = clientContext || connectClient;
-    if (googleStatus?.connected) {
-      await openGoogleAccountsModal(targetClient);
+    if (oauthStatus[cfg.key]?.connected) {
+      await openOAuthAccountsModal(cfg.key, targetClient);
       return;
     }
+    const attemptId = ++googleConnectAttemptRef.current;
+    googleRedirectingRef.current = false;
     setGoogleConnecting(true);
-    setConnectingPlatform('google');
-    setGoogleToast(null);
+    setConnectingPlatform(cfg.key);
     try {
       if (targetClient?.id) {
         try {
-          sessionStorage.setItem('pending_google_client_id', String(targetClient.id));
+          sessionStorage.setItem(cfg.pendingClientIdKey, String(targetClient.id));
+          sessionStorage.setItem(cfg.pendingClientKey, JSON.stringify(targetClient));
         } catch { }
       }
-      const authUrl = await connectGoogleAdsApi();
+      const authUrl = await connectIntegrationApi(cfg.slug);
+      if (googleConnectAttemptRef.current !== attemptId) {
+        return;
+      }
       if (authUrl) {
+        googleRedirectingRef.current = true;
         window.location.href = authUrl;
       } else {
         throw new Error('No authorization URL returned from server.');
       }
     } catch (err) {
-      if (err.alreadyConnected || err.errorCode === 'already_connected' || err.status === 409) {
-        setGoogleStatus((prev) => ({ ...prev, connected: true }));
-        setGoogleConnecting(false);
-        setConnectingPlatform('');
-        await openGoogleAccountsModal(targetClient);
+      if (googleConnectAttemptRef.current !== attemptId) {
         return;
       }
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to start Google Ads authorization. Please try again.',
-      });
+      if (err.alreadyConnected || err.errorCode === 'already_connected' || err.status === 409) {
+        setOauthStatus((prev) => ({
+          ...prev,
+          [cfg.key]: { ...(prev[cfg.key] || { linkedAccounts: [] }), connected: true },
+        }));
+        setGoogleConnecting(false);
+        setConnectingPlatform('');
+        await openOAuthAccountsModal(cfg.key, targetClient);
+        return;
+      }
+      addToast(err.message || `Failed to start ${cfg.name} authorization. Please try again.`, 'error');
       setGoogleConnecting(false);
       setConnectingPlatform('');
     }
   };
 
-  const handleDisconnectGoogleOAuth = async () => {
+  const handleDisconnectOAuth = async () => {
+    const cfg = disconnectOAuthConfig;
     setDisconnectingOAuth(true);
-    setGoogleToast(null);
     try {
-      await disconnectGoogleAdsApi();
-      setGoogleStatus({ connected: false, linkedAccounts: [] });
+      await disconnectIntegrationApi(cfg.slug);
+      setOauthStatus((prev) => ({
+        ...prev,
+        [cfg.key]: { connected: false, linkedAccounts: [] },
+      }));
       await loadData();
       setShowDisconnectOAuthConfirm(false);
       if (connectClient) {
         setPlatformsState((prev) => ({
           ...prev,
-          google: { connected: false, accountId: '', accountName: '' },
+          [cfg.key]: {
+            connected: false,
+            accountId: prev[cfg.key]?.accountId || '',
+            accountName: prev[cfg.key]?.accountName || '',
+          },
         }));
       }
-      setGoogleToast({
-        type: 'success',
-        message: 'Google account disconnected successfully. OAuth connection has been disabled.',
-      });
+      addToast(`${cfg.providerName} account disconnected successfully. OAuth connection has been disabled.`, 'success');
     } catch (err) {
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to disconnect Google account.',
-      });
+      addToast(err.message || `Failed to disconnect ${cfg.providerName} account.`, 'error');
     } finally {
       setDisconnectingOAuth(false);
     }
   };
 
-  const handleDisconnectGoogleAds = async (clientContext = null) => {
+  const handleDisconnectClientOAuth = async (platformKey, clientContext = null) => {
+    const cfg = OAUTH_PLATFORMS[platformKey];
+    if (!cfg) return;
     const targetClient = clientContext || connectClient;
     const clientId = targetClient?.id ?? targetClient?.clientId;
     if (!clientId) return;
 
     setGoogleConnecting(true);
-    setConnectingPlatform('google');
-    setGoogleToast(null);
+    setConnectingPlatform(cfg.key);
     try {
-      await disconnectClientGoogleAdsApi(clientId);
+      await disconnectClientIntegrationApi(cfg.slug, clientId);
       await loadData();
-      const status = await getGoogleAdsStatusApi().catch(() => null);
+      const status = await getIntegrationStatusApi(cfg.slug).catch(() => null);
       if (status) {
-        setGoogleStatus({
-          connected: Boolean(status.connected),
-          linkedAccounts: status.linkedAccounts || [],
-        });
+        setOauthStatus((prev) => ({
+          ...prev,
+          [cfg.key]: {
+            connected: Boolean(status.connected),
+            linkedAccounts: status.linkedAccounts || [],
+          },
+        }));
       }
       setPlatformsState((prev) => ({
         ...prev,
-        google: {
+        [cfg.key]: {
           connected: false,
-          accountId: '',
-          accountName: '',
+          accountId: prev[cfg.key]?.accountId || '',
+          accountName: prev[cfg.key]?.accountName || '',
         },
       }));
-      setGoogleToast({
-        type: 'success',
-        message: `Google Ads account disconnected from ${targetClient.companyName}.`,
-      });
+      addToast(`${cfg.name} account disconnected from ${targetClient.companyName}.`, 'success');
     } catch (err) {
-      setGoogleToast({
-        type: 'error',
-        message: err.message || 'Failed to disconnect Google Ads account from client. Please try again.',
-      });
+      addToast(
+        err.message || `Failed to disconnect ${cfg.name} account from client. Please try again.`,
+        'error'
+      );
     } finally {
       setGoogleConnecting(false);
       setConnectingPlatform('');
@@ -967,18 +1195,34 @@ export default function ClientsPage() {
   };
 
   const openConnectModal = (client) => {
+    resetGoogleConnectingState();
     setConnectClient(client);
     setPlatformsState(getClientPlatformsData(client));
   };
 
   const toggleConnectPlatform = async (platformKey) => {
     if (!connectClient) return;
-    if (platformKey === 'google') {
-      if (googleStatus?.connected) {
-        await openGoogleAccountsModal(connectClient);
+    const cfg = OAUTH_PLATFORMS[platformKey];
+    if (cfg) {
+      if (oauthStatus[cfg.key]?.connected) {
+        await openOAuthAccountsModal(cfg.key, connectClient);
       } else {
-        await handleConnectGoogleAds(connectClient);
+        await handleConnectOAuthPlatform(cfg.key, connectClient);
       }
+    }
+  };
+
+  const confirmDisconnectPlatform = async () => {
+    if (!pendingDisconnectPlatform) return;
+    const { client, platformKey } = pendingDisconnectPlatform;
+    try {
+      if (OAUTH_PLATFORMS[platformKey]) {
+        await handleDisconnectClientOAuth(platformKey, client);
+      } else {
+        await toggleConnectPlatform(platformKey);
+      }
+    } finally {
+      setPendingDisconnectPlatform(null);
     }
   };
 
@@ -1181,23 +1425,6 @@ export default function ClientsPage() {
             <p className="text-secondary mb-0">Manage active clients, contact information, and assigned managers.</p>
           </div>
           <div className="d-flex align-items-center gap-2 flex-wrap">
-            {googleStatus?.connected && (
-              <button
-                type="button"
-                className="btn btn-outline-danger d-inline-flex align-items-center gap-2 shadow-2xs rounded-3 px-3 py-2"
-                onClick={() => setShowDisconnectOAuthConfirm(true)}
-                disabled={disconnectingOAuth}
-                title="Disconnect Google account and disable current OAuth connection"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-                  <path d="M20 12h-8" />
-                  <path d="M9 16l-4 -4l4 -4" />
-                  <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-4" />
-                </svg>
-                <span>{disconnectingOAuth ? 'Disconnecting...' : 'Disconnect Google Account'}</span>
-              </button>
-            )}
             <button className="btn btn-primary d-inline-flex align-items-center gap-2 shadow-sm rounded-3 px-3 py-2" onClick={openCreateModal}>
               <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -1217,14 +1444,6 @@ export default function ClientsPage() {
         )}
 
 
-
-        {/* Google OAuth Status Banner */}
-        {googleToast && (
-          <div className={`alert ${googleToast.type === 'success' ? 'alert-success' : 'alert-danger'} alert-dismissible fade show mb-4`} role="alert">
-            {googleToast.message}
-            <button type="button" className="btn-close" onClick={() => setGoogleToast(null)} aria-label="Close"></button>
-          </div>
-        )}
 
         {/* Search & Filter Controls */}
         <div className="card mb-4 border-0 shadow-sm rounded-3 mt-2 mt-lg-3">
@@ -1927,7 +2146,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', zIndex: 1060 }}
             tabIndex="-1"
-            onClick={() => setConnectClient(null)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -1953,7 +2171,7 @@ export default function ClientsPage() {
                       </span>
                     </div>
                   </div>
-                  <button type="button" className="btn-close" onClick={() => setConnectClient(null)} aria-label="Close"></button>
+                  <button type="button" className="btn-close" onClick={closeConnectModal} aria-label="Close"></button>
                 </div>
 
                 <div className="modal-body p-4">
@@ -2003,6 +2221,10 @@ export default function ClientsPage() {
                                   <div className="text-secondary text-truncate font-monospace" style={{ fontSize: '0.88rem' }}>
                                     {state.accountName ? `${state.accountName} (${state.accountId})` : `ID: ${state.accountId}`}
                                   </div>
+                                ) : OAUTH_PLATFORMS[platform.key] && state.accountId ? (
+                                  <div className="text-secondary text-truncate font-monospace" style={{ fontSize: '0.88rem' }}>
+                                    Disconnected · {state.accountName ? `${state.accountName} (${state.accountId})` : `ID: ${state.accountId}`}
+                                  </div>
                                 ) : (
                                   <div className="text-secondary text-truncate" style={{ fontSize: '0.88rem' }}>
                                     Not connected
@@ -2015,21 +2237,16 @@ export default function ClientsPage() {
                             <div className="d-flex align-items-center gap-2 flex-shrink-0">
                               {state.connected ? (
                                 <>
-                                  {platform.key === 'google' && googleStatus.connected && (
-                                    <button
-                                      className="btn btn-light border px-3 py-2 rounded-3"
-                                      onClick={() => openGoogleAccountsModal(connectClient)}
-                                      disabled={isConnecting || googleAccountsLoading}
-                                    >
-                                      <span className="fw-medium" style={{ fontSize: '0.88rem' }}>Change</span>
-                                    </button>
-                                  )}
                                   <button
                                     className="btn btn-outline-danger px-3 py-2 rounded-3"
                                     onClick={() =>
-                                      platform.key === 'google'
-                                        ? handleDisconnectGoogleAds(connectClient)
-                                        : toggleConnectPlatform(platform.key)
+                                      setPendingDisconnectPlatform({
+                                        client: connectClient,
+                                        platformKey: platform.key,
+                                        platformName: platform.name,
+                                        accountName: state.accountName,
+                                        accountId: state.accountId,
+                                      })
                                     }
                                     disabled={isConnecting}
                                   >
@@ -2040,13 +2257,15 @@ export default function ClientsPage() {
                                     )}
                                   </button>
                                 </>
-                              ) : platform.key === 'google' && googleStatus.connected ? (
+                              ) : OAUTH_PLATFORMS[platform.key] && oauthStatus[platform.key]?.connected ? (
                                 <button
                                   className="btn btn-primary px-3.5 py-2 rounded-3"
-                                  onClick={() => openGoogleAccountsModal(connectClient)}
+                                  onClick={() => openOAuthAccountsModal(platform.key, connectClient)}
                                   disabled={isConnecting || googleAccountsLoading}
                                 >
-                                  <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>Select Account</span>
+                                  <span className="fw-semibold" style={{ fontSize: '0.9rem' }}>
+                                    {state.accountId ? 'Reconnect' : 'Select Account'}
+                                  </span>
                                 </button>
                               ) : (
                                 <button
@@ -2073,26 +2292,32 @@ export default function ClientsPage() {
                 </div>
 
                 <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-between align-items-center flex-wrap gap-2">
-                  <div>
-                    {googleStatus?.connected && (
-                      <button
-                        type="button"
-                        className="btn btn-outline-danger btn-sm d-inline-flex align-items-center gap-1.5 px-3 py-1.5 rounded-2"
-                        onClick={() => setShowDisconnectOAuthConfirm(true)}
-                        disabled={disconnectingOAuth}
-                        title="Disconnect Google account and disable current OAuth connection"
-                      >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-                          <path d="M20 12h-8" />
-                          <path d="M9 16l-4 -4l4 -4" />
-                          <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-4" />
-                        </svg>
-                        <span>Disconnect Google Account</span>
-                      </button>
+                  <div className="d-flex flex-wrap gap-2">
+                    {Object.values(OAUTH_PLATFORMS).map((cfg) =>
+                      oauthStatus[cfg.key]?.connected ? (
+                        <button
+                          key={cfg.key}
+                          type="button"
+                          className="btn btn-outline-danger btn-sm d-inline-flex align-items-center gap-1.5 px-3 py-1.5 rounded-2"
+                          onClick={() => {
+                            setDisconnectOAuthPlatformKey(cfg.key);
+                            setShowDisconnectOAuthConfirm(true);
+                          }}
+                          disabled={disconnectingOAuth}
+                          title={`Disconnect ${cfg.providerName} account and disable current OAuth connection`}
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                            <path d="M20 12h-8" />
+                            <path d="M9 16l-4 -4l4 -4" />
+                            <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-4" />
+                          </svg>
+                          <span>Disconnect {cfg.providerName} Account</span>
+                        </button>
+                      ) : null
                     )}
                   </div>
-                  <button type="button" className="btn btn-primary px-4 py-2 rounded-3 fw-semibold" onClick={() => setConnectClient(null)}>
+                  <button type="button" className="btn btn-primary px-4 py-2 rounded-3 fw-semibold" onClick={closeConnectModal}>
                     Done
                   </button>
                 </div>
@@ -2107,7 +2332,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', zIndex: 1080 }}
             tabIndex="-1"
-            onClick={() => !associatingGoogleAccount && setShowGoogleAccountsModal(false)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2121,21 +2345,16 @@ export default function ClientsPage() {
                       className="d-flex align-items-center justify-content-center rounded-3 border bg-light flex-shrink-0"
                       style={{ width: 46, height: 46 }}
                     >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z" />
-                        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.97 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
-                      </svg>
+                      {AD_PLATFORMS.find((p) => p.key === activeOAuthPlatformKey)?.icon}
                     </div>
                     <div>
                       <h5 className="modal-title fw-bold mb-0 text-body-emphasis">
-                        Select Google Ads Account
+                        {connectClient?.companyName ||
+                          clients.find((c) => String(c.id) === String(selectedGoogleClientId))?.companyName ||
+                          `Select ${activeOAuthConfig.name} Account`}
                       </h5>
                       <span className="text-secondary" style={{ fontSize: '0.9rem' }}>
-                        {connectClient?.companyName
-                          ? `Link an account to ${connectClient.companyName}`
-                          : 'Choose an account to link'}
+                        Select {activeOAuthConfig.accountLabel}
                       </span>
                     </div>
                   </div>
@@ -2143,6 +2362,7 @@ export default function ClientsPage() {
                     type="button"
                     className="btn-close"
                     onClick={() => !associatingGoogleAccount && setShowGoogleAccountsModal(false)}
+                    disabled={associatingGoogleAccount}
                     aria-label="Close"
                   ></button>
                 </div>
@@ -2155,154 +2375,89 @@ export default function ClientsPage() {
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-danger py-1 px-2.5 ms-2"
-                          onClick={() => openGoogleAccountsModal(connectClient)}
+                          onClick={() => openOAuthAccountsModal(activeOAuthPlatformKey, connectClient)}
                         >
                           Retry
                         </button>
                       </div>
                     )}
 
-                    {!connectClient && (
-                      <div className="mb-3">
-                        <label className="form-label fw-semibold text-secondary mb-1.5">
-                          Client
-                        </label>
-                        <select
-                          className="form-select rounded-3 py-2"
-                          value={selectedGoogleClientId}
-                          onChange={(e) => setSelectedGoogleClientId(e.target.value)}
-                          required
-                        >
-                          <option value="">Select a client...</option>
-                          {clients.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.companyName}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
                     {googleAccountsLoading ? (
                       <div className="text-center py-5">
                         <div className="spinner-border text-primary mb-3" role="status"></div>
-                        <div className="text-secondary">Loading Google Ads accounts...</div>
+                        <div className="text-secondary">Loading {activeOAuthConfig.name} accounts...</div>
                       </div>
                     ) : googleAccounts.length === 0 ? (
                       <div className="text-center py-5 text-secondary">
-                        No Google Ads accounts found for this Google account.
+                        No active {activeOAuthConfig.name} accounts found for this {activeOAuthConfig.providerName} account.
                       </div>
                     ) : (() => {
-                      const directAccounts = googleAccounts.filter((a) => !a.managerCustomerId);
-                      const mccGroups = Object.values(
-                        googleAccounts.reduce((acc, a) => {
-                          if (a.managerCustomerId) {
-                            if (!acc[a.managerCustomerId]) {
-                              acc[a.managerCustomerId] = {
-                                id: a.managerCustomerId,
-                                name: a.managerAccountName || `Manager (${a.formattedManagerCustomerId || a.managerCustomerId})`,
-                                formattedId: a.formattedManagerCustomerId || a.managerCustomerId,
-                                accounts: [],
-                              };
-                            }
-                            acc[a.managerCustomerId].accounts.push(a);
-                          }
-                          return acc;
-                        }, {})
-                      );
-
-                      const renderRow = (acc) => {
-                        const isSelected = selectedGoogleCustomerId === acc.customerId;
-                        return (
-                          <div
-                            key={acc.customerId}
-                            onClick={() => setSelectedGoogleCustomerId(acc.customerId)}
-                            className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${
-                              isSelected
-                                ? 'border-primary bg-primary-subtle bg-opacity-10'
-                                : 'bg-body'
-                            }`}
-                            style={{ cursor: 'pointer', padding: '1rem 1.25rem' }}
-                          >
-                            <div className="d-flex align-items-center gap-3 min-w-0">
-                              <input
-                                type="radio"
-                                name="googleAdsCustomerAccount"
-                                className="form-check-input mt-0 flex-shrink-0"
-                                style={{ width: '1.15rem', height: '1.15rem' }}
-                                checked={isSelected}
-                                onChange={() => setSelectedGoogleCustomerId(acc.customerId)}
-                              />
-                              <div className="text-truncate">
-                                <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
-                                  {acc.descriptiveName || `Account ${acc.formattedCustomerId}`}
-                                </div>
-                                {acc.associatedClientName && (
-                                  <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
-                                    Linked to {acc.associatedClientName}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                            <span
-                              className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
-                              style={{ fontSize: '0.88rem' }}
-                            >
-                              {acc.formattedCustomerId || acc.customerId}
-                            </span>
-                          </div>
-                        );
-                      };
+                      const targetClientObj =
+                        clients.find((c) => String(c.id ?? c.clientId) === String(selectedGoogleClientId)) ||
+                        (connectClient && String(connectClient.id ?? connectClient.clientId) === String(selectedGoogleClientId) ? connectClient : null);
+                      const existingPlat = findExistingClientPlatform(targetClientObj, activeOAuthConfig);
+                      const lockedAccountId = activeOAuthConfig.normalizeId(existingPlat?.accountId);
 
                       return (
                         <div className="d-flex flex-column gap-2.5">
-                          {directAccounts.map(renderRow)}
-
-                          {mccGroups.map((group) => {
-                            const isExpanded = expandedMccs[group.id] !== false;
+                          {lockedAccountId && (
+                            <div className="alert alert-info py-2 px-3 mb-1 rounded-3" style={{ fontSize: '0.88rem' }}>
+                              Previously connected accounts cannot be changed to another one.
+                            </div>
+                          )}
+                          {googleAccounts.map((acc) => {
+                            const accountId = acc.externalAccountId || acc.customerId;
+                            const formattedAccountId = acc.formattedAccountId || acc.formattedCustomerId || accountId;
+                            const displayAccountName = acc.accountName || acc.descriptiveName || `Account ${formattedAccountId}`;
+                            const isSelected = selectedGoogleCustomerId === accountId;
+                            const isLockedOut = Boolean(lockedAccountId && activeOAuthConfig.normalizeId(accountId) !== lockedAccountId);
                             return (
-                              <div key={group.id} className="d-flex flex-column gap-2">
-                                <div
-                                  onClick={() => setExpandedMccs((prev) => ({ ...prev, [group.id]: prev[group.id] === false }))}
-                                  className="border rounded-4 d-flex align-items-center justify-content-between gap-3 bg-light-subtle transition-all"
-                                  style={{ cursor: 'pointer', padding: '0.9rem 1.25rem', userSelect: 'none' }}
-                                >
-                                  <div className="d-flex align-items-center gap-2.5 min-w-0">
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      width="16"
-                                      height="16"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="2.5"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      className="text-secondary flex-shrink-0"
-                                      style={{
-                                        transform: isExpanded ? 'rotate(90deg)' : 'none',
-                                        transition: 'transform 0.15s ease',
-                                      }}
-                                    >
-                                      <polyline points="9 18 15 12 9 6" />
-                                    </svg>
+                              <div
+                                key={accountId}
+                                onClick={() => {
+                                  if (!isLockedOut) setSelectedGoogleCustomerId(accountId);
+                                }}
+                                className={`border rounded-4 d-flex align-items-center justify-content-between gap-3 transition-all ${isSelected
+                                  ? 'border-primary bg-primary-subtle bg-opacity-10'
+                                  : isLockedOut
+                                    ? 'bg-light'
+                                    : 'bg-body'
+                                  }`}
+                                style={{
+                                  cursor: isLockedOut ? 'not-allowed' : 'pointer',
+                                  opacity: isLockedOut ? 0.55 : 1,
+                                  padding: '1rem 1.25rem',
+                                }}
+                              >
+                                <div className="d-flex align-items-center gap-3 min-w-0">
+                                  <input
+                                    type="radio"
+                                    name="googleAdsCustomerAccount"
+                                    className="form-check-input mt-0 flex-shrink-0"
+                                    style={{ width: '1.15rem', height: '1.15rem' }}
+                                    checked={isSelected}
+                                    disabled={isLockedOut}
+                                    onChange={() => {
+                                      if (!isLockedOut) setSelectedGoogleCustomerId(accountId);
+                                    }}
+                                  />
+                                  <div className="text-truncate">
                                     <div className="fw-semibold text-body-emphasis text-truncate" style={{ fontSize: '1rem' }}>
-                                      {group.name}
+                                      {displayAccountName}
                                     </div>
+                                    {acc.associatedClientName && (
+                                      <div className="text-primary mt-0.5" style={{ fontSize: '0.84rem' }}>
+                                        Linked to {acc.associatedClientName}
+                                      </div>
+                                    )}
                                   </div>
-                                  <span
-                                    className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
-                                    style={{ fontSize: '0.88rem' }}
-                                  >
-                                    {group.formattedId}
-                                  </span>
                                 </div>
-
-                                {isExpanded && (
-                                  <div className="d-flex flex-column gap-2 ps-4">
-                                    {group.accounts.map(renderRow)}
-                                  </div>
-                                )}
+                                <span
+                                  className="badge bg-light text-secondary border font-monospace fw-medium flex-shrink-0 px-3 py-2 rounded-3"
+                                  style={{ fontSize: '0.88rem' }}
+                                >
+                                  {formattedAccountId}
+                                </span>
                               </div>
                             );
                           })}
@@ -2348,7 +2503,6 @@ export default function ClientsPage() {
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
             tabIndex="-1"
-            onClick={() => !associatingGoogleAccount && setPendingGoogleConfirm(null)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2364,24 +2518,68 @@ export default function ClientsPage() {
                     type="button"
                     className="btn-close"
                     onClick={() => !associatingGoogleAccount && setPendingGoogleConfirm(null)}
+                    disabled={associatingGoogleAccount}
                     aria-label="Close"
                   ></button>
                 </div>
                 <div className="modal-body p-4">
-                  <div className="border rounded-4 p-3.5 bg-light" style={{ padding: '1.15rem 1.25rem' }}>
-                    <div className="d-flex justify-content-between align-items-center mb-2.5">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Client</span>
-                      <span className="fw-bold text-body-emphasis" style={{ fontSize: '0.98rem' }}>{pendingGoogleConfirm.clientName}</span>
+                  <div className="d-flex align-items-stretch gap-2.5">
+                    {/* App Client (Left) */}
+                    <div
+                      className="d-flex flex-column align-items-center text-center"
+                      style={{ flex: '1 1 0', minWidth: 0, padding: '0.5rem 0.75rem' }}
+                    >
+                      <div className="text-secondary mb-1" style={{ fontSize: '0.78rem' }}>
+                        App Client
+                      </div>
+                      <div
+                        className="fw-bold text-body-emphasis text-truncate w-100"
+                        style={{ fontSize: '0.98rem' }}
+                        title={pendingGoogleConfirm.clientName}
+                      >
+                        {pendingGoogleConfirm.clientName}
+                      </div>
                     </div>
-                    <div className="d-flex justify-content-between align-items-center mb-2.5">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Account</span>
-                      <span className="fw-semibold text-body-emphasis" style={{ fontSize: '0.98rem' }}>{pendingGoogleConfirm.accountName}</span>
+
+                    {/* Link Symbol (Center) */}
+                    <div className="d-flex align-items-center text-secondary flex-shrink-0 px-0.5" aria-hidden="true">
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
                     </div>
-                    <div className="d-flex justify-content-between align-items-center">
-                      <span className="text-secondary" style={{ fontSize: '0.92rem' }}>Account ID</span>
-                      <span className="font-monospace fw-semibold text-secondary" style={{ fontSize: '0.95rem' }}>
+
+                    {/* Advertising Platform Account (Right) */}
+                    <div
+                      className="d-flex flex-column align-items-center text-center"
+                      style={{ flex: '1 1 0', minWidth: 0, padding: '0.5rem 0.75rem' }}
+                    >
+                      <div className="text-secondary mb-1" style={{ fontSize: '0.78rem' }}>
+                        {(OAUTH_PLATFORMS[pendingGoogleConfirm.platformKey] || activeOAuthConfig).accountLabel}
+                      </div>
+                      <div
+                        className="fw-bold text-body-emphasis text-truncate w-100"
+                        style={{ fontSize: '0.98rem' }}
+                        title={pendingGoogleConfirm.accountName}
+                      >
+                        {pendingGoogleConfirm.accountName}
+                      </div>
+                      <div
+                        className="font-monospace text-secondary mt-0.5"
+                        style={{ fontSize: '0.82rem' }}
+                      >
                         {pendingGoogleConfirm.formattedCustomerId}
-                      </span>
+                      </div>
                     </div>
                   </div>
                   {pendingGoogleConfirm.existingAccountId && (
@@ -2389,6 +2587,49 @@ export default function ClientsPage() {
                       This will replace the current link (<code className="fw-bold">{pendingGoogleConfirm.existingAccountId}</code>).
                     </div>
                   )}
+                  <div
+                    className="d-flex align-items-center gap-3 mt-3 rounded-3"
+                    style={{
+                      padding: '0.85rem 1.1rem',
+                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                      border: '1px solid rgba(245, 158, 11, 0.4)',
+                    }}
+                    role="alert"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="26"
+                      height="26"
+                      viewBox="0 0 24 24"
+                      fill="#fbbf24"
+                      className="flex-shrink-0"
+                      aria-hidden="true"
+                    >
+                      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                      <path
+                        d="M12 9v4"
+                        stroke="#1e1b18"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      />
+                      <circle cx="12" cy="16.5" r="1.2" fill="#1e1b18" />
+                    </svg>
+                    <div
+                      className="flex-shrink-0 align-self-stretch"
+                      style={{
+                        width: '1px',
+                        backgroundColor: 'rgba(245, 158, 11, 0.45)',
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="fw-semibold text-body-emphasis" style={{ fontSize: '0.92rem', lineHeight: 1.35 }}>
+                        Please <span className="fw-bold" style={{ color: '#f59e0b' }}>double-check</span> the clients you are linking!
+                      </div>
+                      <div className="text-secondary mt-1" style={{ fontSize: '0.8rem', lineHeight: 1.35 }}>
+                        Linking the wrong account may result in incorrect data.
+                      </div>
+                    </div>
+                  </div>
                 </div>
                 <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
                   <button
@@ -2420,13 +2661,80 @@ export default function ClientsPage() {
           </div>
         )}
 
+        {/* ─── Disconnect Platform Confirmation Modal ───────────────── */}
+        {pendingDisconnectPlatform && (() => {
+          const isDisconnecting =
+            googleConnecting || connectingPlatform === pendingDisconnectPlatform.platformKey;
+
+          return (
+            <div
+              className="modal fade show d-block"
+              style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
+              tabIndex="-1"
+            >
+              <div
+                className="modal-dialog modal-dialog-centered"
+                style={{ maxWidth: 480 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+                  <div className="modal-header border-bottom p-4">
+                    <h5 className="modal-title fw-bold mb-0 text-danger d-flex align-items-center gap-2">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="12" y1="8" x2="12" y2="12" />
+                        <line x1="12" y1="16" x2="12.01" y2="16" />
+                      </svg>
+                      Disconnect {pendingDisconnectPlatform.platformName}
+                    </h5>
+                    <button
+                      type="button"
+                      className="btn-close"
+                      onClick={() => !isDisconnecting && setPendingDisconnectPlatform(null)}
+                      disabled={isDisconnecting}
+                      aria-label="Close"
+                    ></button>
+                  </div>
+                  <div className="modal-body p-4">
+                    <p className="text-body-emphasis mb-0">
+                      This platform will stop syncing data for this client until you reconnect it.
+                      <br />
+                      Are you sure?
+                    </p>
+                  </div>
+                  <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-light border px-3 py-2 rounded-3"
+                      onClick={() => setPendingDisconnectPlatform(null)}
+                      disabled={isDisconnecting}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger px-3 py-2 rounded-3 fw-semibold d-inline-flex align-items-center gap-2"
+                      onClick={confirmDisconnectPlatform}
+                      disabled={isDisconnecting}
+                    >
+                      {isDisconnecting && (
+                        <span className="spinner-border spinner-border-sm" role="status"></span>
+                      )}
+                      <span>{isDisconnecting ? 'Disconnecting...' : 'Disconnect'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ─── Disconnect Google OAuth Confirmation Modal ────────────── */}
         {showDisconnectOAuthConfirm && (
           <div
             className="modal fade show d-block"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', zIndex: 1090 }}
             tabIndex="-1"
-            onClick={() => !disconnectingOAuth && setShowDisconnectOAuthConfirm(false)}
           >
             <div
               className="modal-dialog modal-dialog-centered"
@@ -2441,7 +2749,7 @@ export default function ClientsPage() {
                       <line x1="12" y1="8" x2="12" y2="12" />
                       <line x1="12" y1="8" x2="12" y2="12" />
                     </svg>
-                    Disconnect Google Account
+                    Disconnect {disconnectOAuthConfig.providerName} Account
                   </h5>
                   <button
                     type="button"
@@ -2452,10 +2760,10 @@ export default function ClientsPage() {
                 </div>
                 <div className="modal-body p-4">
                   <p className="text-secondary mb-3">
-                    Are you sure you want to disconnect your Google account? This will <strong>revoke and disable the current Google OAuth connection</strong> across all Dashboard clients.
+                    Are you sure you want to disconnect your {disconnectOAuthConfig.providerName} account? This will <strong>revoke and disable the current {disconnectOAuthConfig.providerName} OAuth connection</strong> across all Dashboard clients.
                   </p>
                   <div className="alert alert-warning py-2.5 px-3 mb-0 rounded-3 small">
-                    Linked Google Ads accounts will no longer synchronize until you reconnect your Google account.
+                    Linked {disconnectOAuthConfig.name} accounts will no longer synchronize until you reconnect your {disconnectOAuthConfig.providerName} account.
                   </div>
                 </div>
                 <div className="modal-footer border-top px-4 py-3 bg-light d-flex justify-content-end gap-2">
@@ -2470,7 +2778,7 @@ export default function ClientsPage() {
                   <button
                     type="button"
                     className="btn btn-danger px-3 py-2 rounded-3 fw-semibold d-inline-flex align-items-center gap-2"
-                    onClick={handleDisconnectGoogleOAuth}
+                    onClick={handleDisconnectOAuth}
                     disabled={disconnectingOAuth}
                   >
                     {disconnectingOAuth && (
@@ -2744,13 +3052,35 @@ export default function ClientsPage() {
           </div>
         )}
 
-        {/* Toast Notification */}
-        {toastMsg && (
-          <div className="position-fixed bottom-0 end-0 m-4" style={{ zIndex: 1090 }}>
-            <div className="alert alert-success d-flex align-items-center gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
-              <span>{toastMsg}</span>
-            </div>
+        {/* Toast Notifications */}
+        {toasts.length > 0 && (
+          <div
+            className="position-fixed bottom-0 end-0 m-4 d-flex flex-column gap-2"
+            style={{ zIndex: 1100, maxWidth: '420px' }}
+          >
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                className={`alert ${toast.type === 'error' ? 'alert-danger' : 'alert-success'} d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
+                role="alert"
+              >
+                <div className="d-flex align-items-center gap-2">
+                  {toast.type === 'error' ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+                  ) : (
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><polyline points="20 6 9 17 4 12" /></svg>
+                  )}
+                  <span>{toast.message}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close flex-shrink-0"
+                  style={{ fontSize: '0.65rem' }}
+                  onClick={() => removeToast(toast.id)}
+                  aria-label="Close"
+                ></button>
+              </div>
+            ))}
           </div>
         )}
       </div>

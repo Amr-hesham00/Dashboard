@@ -23,6 +23,7 @@ public class PlatformDTO
     public DateTimeOffset? LastBackfillAt { get; set; }
     public string? LastSyncStatus { get; set; }
     public string? LastSyncError { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
 
     // Calculated Performance Metrics (Backend)
     public decimal Spend { get; set; }
@@ -62,4 +63,12 @@ public class UpdatePlatformDTO
 
     [Required]
     public int ClientId { get; set; }
+}
+
+public class UnrecoveredDateGapDto
+{
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public int MissingDays { get; set; }
+    public DateTimeOffset DetectedAt { get; set; }
 }

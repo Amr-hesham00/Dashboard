@@ -79,40 +79,41 @@ public class GoogleTokenErrorResponse
 public static class GoogleOAuthErrorCodes
 {
     // Google-defined errors (authorization redirect or token endpoint)
-    public const string AccessDenied = "access_denied";
-    public const string InvalidRequest = "invalid_request";
+    public const string AccessDenied = OAuthErrorCodes.AccessDenied;
+    public const string InvalidRequest = OAuthErrorCodes.InvalidRequest;
     public const string RedirectUriMismatch = "redirect_uri_mismatch";
-    public const string InvalidClient = "invalid_client";
-    public const string InvalidGrant = "invalid_grant";
+    public const string InvalidClient = OAuthErrorCodes.InvalidClient;
+    public const string InvalidGrant = OAuthErrorCodes.InvalidGrant;
     public const string AdminPolicyEnforced = "admin_policy_enforced";
     public const string OrgInternal = "org_internal";
     public const string DisallowedUserAgent = "disallowed_useragent";
     public const string DeletedClient = "deleted_client";
 
     // Application-defined errors
-    public const string AlreadyConnected = "already_connected";
-    public const string NotConnected = "not_connected";
-    public const string InvalidState = "invalid_state";
-    public const string ScopeNotGranted = "scope_not_granted";
-    public const string MissingRefreshToken = "missing_refresh_token";
-    public const string NotConfigured = "not_configured";
-    public const string AuthorizationFailed = "authorization_failed";
+    public const string AlreadyConnected = OAuthErrorCodes.AlreadyConnected;
+    public const string NotConnected = OAuthErrorCodes.NotConnected;
+    public const string InvalidState = OAuthErrorCodes.InvalidState;
+    public const string ScopeNotGranted = OAuthErrorCodes.ScopeNotGranted;
+    public const string MissingRefreshToken = OAuthErrorCodes.MissingRefreshToken;
+    public const string NotConfigured = OAuthErrorCodes.NotConfigured;
+    public const string AuthorizationFailed = OAuthErrorCodes.AuthorizationFailed;
 
     // Account discovery & selection errors
-    public const string DiscoveryFailed = "discovery_failed";
-    public const string InvalidCustomerId = "invalid_customer_id";
-    public const string UnauthorizedCustomerAccount = "unauthorized_customer_account";
-    public const string ManagerAccountNotAllowed = "manager_account_not_allowed";
-    public const string ClientNotFound = "client_not_found";
-    public const string UnauthorizedClient = "unauthorized_client";
-    public const string CustomerAlreadyLinked = "customer_already_linked";
-    public const string UnsupportedCustomerCurrency = "unsupported_customer_currency";
+    public const string DiscoveryFailed = OAuthErrorCodes.DiscoveryFailed;
+    public const string InvalidCustomerId = OAuthErrorCodes.InvalidAccountId;
+    public const string UnauthorizedCustomerAccount = OAuthErrorCodes.UnauthorizedAccount;
+    public const string ManagerAccountNotAllowed = OAuthErrorCodes.ManagerAccountNotAllowed;
+    public const string ClientNotFound = OAuthErrorCodes.ClientNotFound;
+    public const string UnauthorizedClient = OAuthErrorCodes.UnauthorizedClient;
+    public const string CustomerAlreadyLinked = OAuthErrorCodes.AccountAlreadyLinked;
+    public const string AccountAssociationImmutable = OAuthErrorCodes.AccountAssociationImmutable;
+    public const string UnsupportedCustomerCurrency = OAuthErrorCodes.UnsupportedCurrency;
 
     // Synchronization errors
-    public const string PlatformNotFound = "platform_not_found";
-    public const string PlatformNotConnected = "platform_not_connected";
-    public const string SyncAlreadyInProgress = "sync_in_progress";
-    public const string SyncFailed = "sync_failed";
+    public const string PlatformNotFound = OAuthErrorCodes.PlatformNotFound;
+    public const string PlatformNotConnected = OAuthErrorCodes.PlatformNotConnected;
+    public const string SyncAlreadyInProgress = OAuthErrorCodes.SyncAlreadyInProgress;
+    public const string SyncFailed = OAuthErrorCodes.SyncFailed;
 
     private static readonly HashSet<string> GoogleErrors = new(StringComparer.Ordinal)
     {
@@ -120,9 +121,60 @@ public static class GoogleOAuthErrorCodes
         AdminPolicyEnforced, OrgInternal, DisallowedUserAgent, DeletedClient
     };
 
+    private static readonly Dictionary<string, string> UserMessages = new(StringComparer.Ordinal)
+    {
+        // Google-defined errors
+        [AccessDenied] = "You denied access to your Google account.",
+        [InvalidRequest] = "The Google authorization request was invalid. Please try again.",
+        [RedirectUriMismatch] = "Google authentication failed due to a redirect URL mismatch.",
+        [InvalidClient] = "Google authentication configuration is invalid.",
+        [InvalidGrant] = "Your Google authorization has expired. Please reconnect your account.",
+        [AdminPolicyEnforced] = "Your organization doesn't allow this app to access Google Ads.",
+        [OrgInternal] = "This app is only available to users within the configured organization.",
+        [DisallowedUserAgent] = "This browser isn't supported for Google sign-in. Please use a standard browser.",
+        [DeletedClient] = "The Google authentication app is no longer available.",
+
+        // Application-defined OAuth errors
+        [AlreadyConnected] = "Your Google account is already connected.",
+        [NotConnected] = "Google Ads isn't connected. Please connect your Google account first.",
+        [InvalidState] = "Your sign-in session expired. Please try connecting again.",
+        [ScopeNotGranted] = "Required Google Ads permissions were not granted.",
+        [MissingRefreshToken] = "Google didn't provide a refresh token. Please reconnect your account.",
+        [NotConfigured] = "Google Ads integration isn't configured correctly.",
+        [AuthorizationFailed] = "Your Google authorization is invalid or expired. Please reconnect your account.",
+
+        // Account discovery & selection errors
+        [DiscoveryFailed] = "Couldn't retrieve your Google Ads accounts. Please try again.",
+        [InvalidCustomerId] = "The Google Ads account ID is invalid.",
+        [UnauthorizedCustomerAccount] = "You don't have access to this Google Ads account.",
+        [ManagerAccountNotAllowed] = "Please select a Google Ads customer account, not a manager account.",
+        [ClientNotFound] = "The selected client could not be found.",
+        [UnauthorizedClient] = "You don't have permission to access this client.",
+        [CustomerAlreadyLinked] = "This Google Ads account is already connected to another client.",
+        [AccountAssociationImmutable] = "This client is permanently associated with another Google Ads account.",
+        [UnsupportedCustomerCurrency] = "This Google Ads account uses an unsupported currency.",
+
+        // Synchronization errors
+        [PlatformNotFound] = "Google Ads platform configuration was not found for this client.",
+        [PlatformNotConnected] = "Google Ads isn't connected.",
+        [SyncAlreadyInProgress] = "A Google Ads sync is already running.",
+        [SyncFailed] = "Google Ads synchronization failed. Please try again."
+    };
+
     /// <summary>Maps a provider error string to a known code; anything unrecognised becomes authorization_failed.</summary>
     public static string FromGoogle(string? error) =>
         error != null && GoogleErrors.Contains(error) ? error : AuthorizationFailed;
+
+    /// <summary>Returns a concise, user-friendly message for an error code without exposing technical details.</summary>
+    public static string GetUserMessage(string? errorCode, string? fallback = null)
+    {
+        if (!string.IsNullOrWhiteSpace(errorCode) && UserMessages.TryGetValue(errorCode, out var message))
+            return message;
+
+        return string.IsNullOrWhiteSpace(fallback)
+            ? "Something went wrong with Google Ads. Please try again."
+            : fallback;
+    }
 }
 
 /// <summary>
@@ -360,6 +412,8 @@ public class PlatformSyncResultDto
     public DateOnly? SyncedToDate { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
     public DateTimeOffset? LastBackfillAt { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
+    public string? SyncStatus { get; set; }
     public string? ErrorCode { get; set; }
     public string Message { get; set; } = null!;
 
@@ -369,7 +423,8 @@ public class PlatformSyncResultDto
         PlatformType platformType,
         string errorCode,
         string message,
-        bool skippedBecauseRunning = false) =>
+        bool skippedBecauseRunning = false,
+        string? syncStatus = null) =>
         new()
         {
             Success = false,
@@ -378,6 +433,7 @@ public class PlatformSyncResultDto
             PlatformType = platformType.ToString(),
             ErrorCode = errorCode,
             Message = message,
-            SkippedBecauseRunning = skippedBecauseRunning
+            SkippedBecauseRunning = skippedBecauseRunning,
+            SyncStatus = syncStatus
         };
 }

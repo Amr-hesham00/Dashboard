@@ -13,6 +13,27 @@ try {
 }
 
 const API_BASE_URL = '/api';
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+
+function fetchWithTimeout(url, options = {}) {
+  if (options.signal) {
+    return fetch(url, options);
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  return fetch(url, { ...options, signal: controller.signal })
+    .catch((err) => {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Request timed out. Please try again.');
+      }
+      throw err;
+    })
+    .finally(() => {
+      clearTimeout(timeoutId);
+    });
+}
 
 // Subscribers for auth state changes (e.g. background token refresh or logout)
 const authSubscribers = new Set();
@@ -122,41 +143,6 @@ async function parseErrorMessage(response) {
 let refreshPromise = null;
 
 /**
- * Returns the active in-flight token refresh promise if one is currently running.
- */
-export function getActiveRefreshPromise() {
-  return refreshPromise;
-}
-
-const DEFAULT_API_TIMEOUT_MS = 30000;
-
-function createTimeoutController(externalSignal, timeoutMs = DEFAULT_API_TIMEOUT_MS) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds.`));
-  }, timeoutMs);
-
-  const onExternalAbort = () => controller.abort(externalSignal?.reason);
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort(externalSignal.reason);
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
-    },
-  };
-}
-
-/**
  * Refresh access token using the backend HttpOnly cookie
  */
 export async function refreshTokenApi() {
@@ -165,15 +151,13 @@ export async function refreshTokenApi() {
   }
 
   refreshPromise = (async () => {
-    const { signal, cleanup } = createTimeoutController(undefined, 15000);
     try {
-      const response = await fetch(`${API_BASE_URL}/User/refresh-token`, {
+      const response = await fetchWithTimeout(`${API_BASE_URL}/User/refresh-token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         credentials: 'include',
-        signal,
       });
 
       if (!response.ok) {
@@ -201,7 +185,6 @@ export async function refreshTokenApi() {
       notifyAuthChange(null, null);
       throw err;
     } finally {
-      cleanup();
       refreshPromise = null;
     }
   })();
@@ -213,7 +196,7 @@ export async function refreshTokenApi() {
  * Authenticate user with email/username and password
  */
 export async function loginApi(credentials) {
-  const response = await fetch(`${API_BASE_URL}/User/login`, {
+  const response = await fetchWithTimeout(`${API_BASE_URL}/User/login`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -246,7 +229,7 @@ export async function loginApi(credentials) {
  */
 export async function logoutApi() {
   try {
-    await fetch(`${API_BASE_URL}/User/Logout`, {
+    await fetchWithTimeout(`${API_BASE_URL}/User/Logout`, {
       method: 'POST',
       headers: getAuthHeaders(),
       credentials: 'include',
@@ -264,7 +247,7 @@ export async function logoutApi() {
  * Register a new Manager (Admin only)
  */
 export async function registerManagerApi(managerData) {
-  const response = await fetch(`${API_BASE_URL}/User`, {
+  const response = await fetchWithTimeout(`${API_BASE_URL}/User`, {
     method: 'POST',
     headers: getAuthHeaders(),
     credentials: 'include',
@@ -296,26 +279,15 @@ export async function apiFetch(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
 
   // Deduplicate identical in-flight GET requests (safe idempotent reads)
-  // Do not deduplicate when a custom AbortSignal is provided, so aborting one caller doesn't abort others
-  if (method === 'GET' && !options.body && !options._isRetry && !options.signal) {
+  if (method === 'GET' && !options.body && !options._isRetry) {
     const cacheKey = `${url}|${inMemoryAccessToken || ''}`;
     if (inFlightRequests.has(cacheKey)) {
       return inFlightRequests.get(cacheKey).then((res) => res.clone());
     }
 
-    const fetchPromise = rawApiFetch(url, options)
-      .then(async (res) => {
-        // Pre-buffer body into memory so .clone() never stalls or locks the underlying stream
-        const bodyBuffer = await res.arrayBuffer();
-        return new Response(bodyBuffer, {
-          status: res.status,
-          statusText: res.statusText,
-          headers: res.headers,
-        });
-      })
-      .finally(() => {
-        inFlightRequests.delete(cacheKey);
-      });
+    const fetchPromise = rawApiFetch(url, options).finally(() => {
+      inFlightRequests.delete(cacheKey);
+    });
 
     inFlightRequests.set(cacheKey, fetchPromise);
     return fetchPromise.then((res) => res.clone());
@@ -327,43 +299,20 @@ export async function apiFetch(url, options = {}) {
 async function rawApiFetch(url, options = {}) {
   const customHeaders = options.headers || {};
   const isRetry = Boolean(options._isRetry);
-  const timeoutMs = options.timeoutMs || DEFAULT_API_TIMEOUT_MS;
-
-  // If a token refresh is already in progress, wait for it before firing a non-auth request
-  if (
-    refreshPromise &&
-    !url.includes('/api/User/login') &&
-    !url.includes('/api/User/refresh-token') &&
-    !url.includes('/api/User/Logout')
-  ) {
-    try {
-      await refreshPromise;
-    } catch {
-      // Proceed even if refresh failed; request will naturally handle 401
-    }
-  }
 
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
 
-  const { signal, cleanup } = createTimeoutController(options.signal, timeoutMs);
+  const fetchOptions = {
+    ...options,
+    credentials: 'include',
+    headers: {
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(inMemoryAccessToken ? { Authorization: `Bearer ${inMemoryAccessToken}` } : {}),
+      ...customHeaders,
+    },
+  };
 
-  let response;
-  try {
-    const fetchOptions = {
-      ...options,
-      signal,
-      credentials: 'include',
-      headers: {
-        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(inMemoryAccessToken ? { Authorization: `Bearer ${inMemoryAccessToken}` } : {}),
-        ...customHeaders,
-      },
-    };
-
-    response = await fetch(url, fetchOptions);
-  } finally {
-    cleanup();
-  }
+  let response = await fetchWithTimeout(url, fetchOptions);
 
   // If 401 Unauthorized and not already retried and not an auth route
   if (
@@ -383,18 +332,12 @@ async function rawApiFetch(url, options = {}) {
         ...customHeaders,
       };
 
-      const retryTimeout = createTimeoutController(options.signal, timeoutMs);
-      try {
-        response = await fetch(url, {
-          ...options,
-          signal: retryTimeout.signal,
-          _isRetry: true,
-          credentials: 'include',
-          headers: retryHeaders,
-        });
-      } finally {
-        retryTimeout.cleanup();
-      }
+      response = await fetchWithTimeout(url, {
+        ...options,
+        _isRetry: true,
+        credentials: 'include',
+        headers: retryHeaders,
+      });
     } catch {
       // Refresh failed; response remains 401
     }

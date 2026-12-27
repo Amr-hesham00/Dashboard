@@ -1,9 +1,12 @@
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Repositories;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.Ads;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Dashboard.Infrastructure.Workers;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -65,10 +68,29 @@ builder.Services.AddHttpClient<IExchangeRateApiService, ExchangeRateApiService>(
 });
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<GoogleOAuthStateStore>();
+builder.Services.AddSingleton<OAuthStateStore>();
 builder.Services.AddDataProtection();
-builder.Services.AddHttpClient<IGoogleOAuthService, GoogleOAuthService>();
-builder.Services.AddScoped<IGoogleAdsService, GoogleAdsService>();
+builder.Services.AddHttpClient<GoogleOAuthAdapter>();
+builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, GoogleOAuthAdapter>(
+    PlatformType.GoogleAds,
+    (sp, _) => sp.GetRequiredService<GoogleOAuthAdapter>());
+
+builder.Services.AddKeyedScoped<IPlatformAdsService, GoogleAdsService>(
+    PlatformType.GoogleAds);
+
+builder.Services.AddHttpClient<MetaOAuthAdapter>();
+builder.Services.AddKeyedScoped<IPlatformOAuthAdapter, MetaOAuthAdapter>(
+    PlatformType.MetaAds,
+    (sp, _) => sp.GetRequiredService<MetaOAuthAdapter>());
+
+builder.Services.AddHttpClient<MetaAdsService>();
+builder.Services.AddKeyedScoped<IPlatformAdsService, MetaAdsService>(
+    PlatformType.MetaAds,
+    (sp, _) => sp.GetRequiredService<MetaAdsService>());
+
+builder.Services.AddScoped<IPlatformConnectionService, PlatformConnectionService>();
+builder.Services.AddScoped<PlatformSyncPersister>();
+builder.Services.AddScoped<IPlatformSyncService, PlatformSyncService>();
 #endregion
 //-----------------------------------DbContext, Identity------------------------------------
 builder.Services.AddDbContext<AppDbContext>(

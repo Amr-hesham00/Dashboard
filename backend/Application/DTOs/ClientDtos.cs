@@ -63,6 +63,7 @@ public class ClientPlatformDTO
     public string? ManagerAccountId { get; set; }
     public int? OAuthConnectionId { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
 }
 
 public class PlatformMetricsRollupDTO

@@ -23,4 +23,5 @@ public interface IUnitOfWork : IDisposable
     IDailyAssetGroupMetricsRepo DailyAssetGroupMetrics { get; }
 
     Task Complete();
+    Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default);
 }

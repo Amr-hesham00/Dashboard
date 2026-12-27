@@ -1,4 +1,5 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Domain.Entities;
@@ -47,11 +48,11 @@ public class ClientService : IClientService
         var platformsList = new List<ClientPlatformDTO>();
         var rateCache = new Dictionary<(Currency, Currency), double>();
 
-        var platformIds = client.Platforms?.Select(p => p.Id).ToList() ?? new List<int>();
-        var metricsRollup = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(platformIds);
-
         if (client.Platforms != null)
         {
+            var platformIds = client.Platforms.Select(p => p.Id).ToList();
+            var rollups = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(platformIds) ?? new Dictionary<int, PlatformMetricsRollupDTO>();
+
             foreach (var platform in client.Platforms)
             {
                 var platformKey = platform.PlatformType switch
@@ -63,7 +64,7 @@ public class ClientService : IClientService
                     _ => platform.PlatformType.ToString().ToLower()
                 };
 
-                var isPlatformConnected = platform.PlatformType == PlatformType.GoogleAds
+                var isPlatformConnected = platform.PlatformType is PlatformType.GoogleAds or PlatformType.MetaAds
                     ? platform.Status == PlatformStatus.Connected &&
                       !string.IsNullOrEmpty(platform.ExternalAccountId) &&
                       platform.OAuthConnectionId.HasValue
@@ -80,19 +81,16 @@ public class ClientService : IClientService
                     AccountName = platform.AccountName,
                     ManagerAccountId = platform.ManagerAccountId,
                     OAuthConnectionId = platform.OAuthConnectionId,
-                    LastSyncedAt = platform.LastSyncedAt
+                    LastSyncedAt = platform.LastSyncedAt,
+                    UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson)
                 });
 
                 if (platform.Campaigns != null)
                 {
-                    foreach (var campaign in platform.Campaigns)
-                    {
-                        if (campaign.Status == CampaignStatus.Active)
-                            clientActiveCampaigns++;
-                    }
+                    clientActiveCampaigns += platform.Campaigns.Count(c => c.Status == CampaignStatus.Active);
                 }
 
-                if (metricsRollup.TryGetValue(platform.Id, out var rollup))
+                if (rollups.TryGetValue(platform.Id, out var rollup))
                 {
                     clientImpressions += rollup.Impressions;
                     clientClicks += rollup.Clicks;
@@ -124,7 +122,7 @@ public class ClientService : IClientService
 
         var effectiveExternalId = !string.IsNullOrWhiteSpace(client.ExternalId)
             ? client.ExternalId
-            : (googlePlatform != null ? GoogleAdsService.FormatCustomerId(googlePlatform.ExternalAccountId!) : null);
+            : (googlePlatform != null ? FormatGoogleCustomerId(googlePlatform.ExternalAccountId!) : null);
 
         return new ClientDTO
         {
@@ -343,8 +341,10 @@ public class ClientService : IClientService
             .Where(c => c.Platforms != null)
             .SelectMany(c => c.Platforms!)
             .Select(p => p.Id)
+            .Distinct()
             .ToList();
-        var metricsRollup = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(allPlatformIds);
+
+        var rollups = await _unitOfWork.Client.GetPlatformMetricsRollupAsync(allPlatformIds) ?? new Dictionary<int, PlatformMetricsRollupDTO>();
 
         foreach (var client in clients)
         {
@@ -367,7 +367,7 @@ public class ClientService : IClientService
                         _ => platform.PlatformType.ToString().ToLower()
                     };
 
-                    var isPlatformConnected = platform.PlatformType == PlatformType.GoogleAds
+                    var isPlatformConnected = platform.PlatformType is PlatformType.GoogleAds or PlatformType.MetaAds
                         ? platform.Status == PlatformStatus.Connected &&
                           !string.IsNullOrEmpty(platform.ExternalAccountId) &&
                           platform.OAuthConnectionId.HasValue
@@ -384,21 +384,16 @@ public class ClientService : IClientService
                         AccountName = platform.AccountName,
                         ManagerAccountId = platform.ManagerAccountId,
                         OAuthConnectionId = platform.OAuthConnectionId,
-                        LastSyncedAt = platform.LastSyncedAt
+                        LastSyncedAt = platform.LastSyncedAt,
+                        UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson)
                     });
 
                     if (platform.Campaigns != null)
                     {
-                        foreach (var campaign in platform.Campaigns)
-                        {
-                            if (campaign.Status == CampaignStatus.Active)
-                            {
-                                clientActiveCampaigns++;
-                            }
-                        }
+                        clientActiveCampaigns += platform.Campaigns.Count(c => c.Status == CampaignStatus.Active);
                     }
 
-                    if (metricsRollup.TryGetValue(platform.Id, out var rollup))
+                    if (rollups.TryGetValue(platform.Id, out var rollup))
                     {
                         clientConversions += rollup.Conversions;
 
@@ -430,7 +425,7 @@ public class ClientService : IClientService
 
             var effectiveExternalId = !string.IsNullOrWhiteSpace(client.ExternalId)
                 ? client.ExternalId
-                : (googlePlatform != null ? GoogleAdsService.FormatCustomerId(googlePlatform.ExternalAccountId!) : null);
+                : (googlePlatform != null ? FormatGoogleCustomerId(googlePlatform.ExternalAccountId!) : null);
 
             rows.Add(new ManagerClientsTable
             {
@@ -483,4 +478,11 @@ public class ClientService : IClientService
         return rate;
     }
 
+    private static string FormatGoogleCustomerId(string customerId)
+    {
+        var digits = new string(customerId.Trim().Where(c => c is not ('-' or ' ')).ToArray());
+        return digits.Length == 10 && digits.All(char.IsAsciiDigit)
+            ? $"{digits[..3]}-{digits[3..6]}-{digits[6..]}"
+            : customerId;
+    }
 }

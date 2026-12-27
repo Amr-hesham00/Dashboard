@@ -167,6 +167,8 @@ public class AdDailyMetricsService : IAdDailyMetricsService
             Impressions = m.Impressions,
             Clicks = m.Clicks,
             Conversions = m.Conversions,
+            Purchases = m.Purchases,
+            Leads = m.Leads,
             Spend = m.Spend,
             Revenue = m.Revenue
         };
