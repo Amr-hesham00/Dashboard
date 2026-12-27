@@ -105,38 +105,26 @@ public class ExchangeRateService : IExchangeRateService
         var fromByDate = fromRates.ToDictionary(r => r.Date, r => r.Rate);
         var toByDate = toRates.ToDictionary(r => r.Date, r => r.Rate);
 
+        // If either currency has no rates at all in the requested range, resolve a single fallback rate
+        // per currency instead of running one DB query per missing day.
+        double fromFallbackRate = fromCurrency == Currency.USD
+            ? 1.0
+            : (fromByDate.Count == 0 ? await ResolveNearestRateValueAsync(fromCurrency, endDate) : 0);
+        double toFallbackRate = toCurrency == Currency.USD
+            ? 1.0
+            : (toByDate.Count == 0 ? await ResolveNearestRateValueAsync(toCurrency, endDate) : 0);
+
         for (int i = 0; i < dayCount; i++)
         {
             DateOnly date = startDate.AddDays(i);
 
-            double fromRate = ResolveRateFromLookup(fromCurrency, fromByDate, date); // rate of fromCurrency relative to USD at requested date
+            double fromRate = ResolveRateFromLookup(fromCurrency, fromByDate, date);
+            if (fromRate <= 0) fromRate = fromFallbackRate;
+
             double toRate = ResolveRateFromLookup(toCurrency, toByDate, date);
+            if (toRate <= 0) toRate = toFallbackRate;
 
-            if (fromRate > 0 && toRate > 0)
-            {
-                lookup[date] = toRate / fromRate;
-            }
-            else
-            {
-                lookup[date] = 0; // Needs fallback
-            }
-        }
-
-        // If any day couldn't be resolved from bulk data, fall back to nearest rate queries from DB
-        var missingDates = new List<DateOnly>();
-        for (int i = 0; i < dayCount; i++)
-        {
-            var date = startDate.AddDays(i);
-
-            if (!lookup.ContainsKey(date) || lookup[date] <= 0)
-                missingDates.Add(date);
-        }
-
-        foreach (var date in missingDates)
-        {
-            var fromRate = await ResolveNearestRateValueAsync(fromCurrency, date);
-            var toRate = await ResolveNearestRateValueAsync(toCurrency, date);
-            lookup[date] = fromRate > 0 ? toRate / fromRate : 1.0;
+            lookup[date] = fromRate > 0 && toRate > 0 ? toRate / fromRate : 1.0;
         }
 
         return lookup;

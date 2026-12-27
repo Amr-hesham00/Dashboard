@@ -287,6 +287,8 @@ export default function CampaignDetailPage() {
             impressions: Number(as.impressions) || 0,
             clicks: Number(as.clicks) || 0,
             conversions: Number(as.conversions) || 0,
+            purchases: as.purchases != null ? Number(as.purchases) : null,
+            leads: as.leads != null ? Number(as.leads) : null,
             cpa: Number(as.cpa) || 0,
             revenue: Number(as.revenue) || 0,
             roas: Number(as.roas) || 0,
@@ -902,7 +904,15 @@ export default function CampaignDetailPage() {
                         <td className="text-end fw-bold text-danger text-nowrap" style={{ fontSize: '0.88rem' }}>{currSymbol}{as.spend.toLocaleString()}</td>
                         <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{(as.impressions / 1000).toFixed(0)}K</td>
                         <td className="text-end text-body fw-medium" style={{ fontSize: '0.85rem' }}>{(as.clicks / 1000).toFixed(1)}K</td>
-                        <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>{as.conversions.toLocaleString()}</td>
+                        <td className="text-end text-body-emphasis fw-bold" style={{ fontSize: '0.88rem' }}>
+                          <div>{as.conversions.toLocaleString()}</div>
+                          {(as.purchases != null || as.leads != null) && (
+                            <div className="d-flex justify-content-end gap-1 mt-0.5 flex-wrap" style={{ fontSize: '0.66rem' }}>
+                              {as.purchases != null && <span className="badge bg-success-subtle text-success-emphasis px-1 py-0">P: {as.purchases.toLocaleString()}</span>}
+                              {as.leads != null && <span className="badge bg-info-subtle text-info-emphasis px-1 py-0">L: {as.leads.toLocaleString()}</span>}
+                            </div>
+                          )}
+                        </td>
                         <td className="text-end text-body fw-semibold" style={{ fontSize: '0.85rem' }}>{currSymbol}{Number(as.cpa).toFixed(2)}</td>
                         <td className="text-end fw-semibold text-success text-nowrap" style={{ fontSize: '0.88rem' }}>{currSymbol}{as.revenue.toLocaleString()}</td>
                         <td className="text-center">

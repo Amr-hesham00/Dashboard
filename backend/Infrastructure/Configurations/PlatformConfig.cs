@@ -40,6 +40,10 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
         builder.Property(p => p.LastSyncError)
                .HasMaxLength(1000);
 
+        builder.Property(p => p.SyncLockExpiresAt);
+
+        builder.Property(p => p.SyncLockToken);
+
         builder.Property(p => p.SyncRangeStartDate)
                .HasColumnType("date");
 
@@ -48,6 +52,8 @@ public class PlatformConfig : IEntityTypeConfiguration<Platform>
 
         builder.Property(p => p.LastCompletedChunkEndDate)
                .HasColumnType("date");
+
+        builder.Property(p => p.UnrecoveredSyncGapsJson);
 
         builder.HasIndex(p => new { p.PlatformType, p.ExternalAccountId });
 

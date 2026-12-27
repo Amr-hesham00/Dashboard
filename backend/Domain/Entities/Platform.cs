@@ -18,10 +18,13 @@ public class Platform
     public DateTimeOffset? LastBackfillAt { get; set; }
     public SyncStatus? LastSyncStatus { get; set; }
     public string? LastSyncError { get; set; }
+    public DateTimeOffset? SyncLockExpiresAt { get; set; }
+    public Guid? SyncLockToken { get; set; }
 
     public DateOnly? SyncRangeStartDate { get; set; }
     public DateOnly? SyncRangeEndDate { get; set; }
     public DateOnly? LastCompletedChunkEndDate { get; set; }
+    public string? UnrecoveredSyncGapsJson { get; set; }
 
     public int? OAuthConnectionId { get; set; }
     public OAuthConnection? OAuthConnection { get; set; }

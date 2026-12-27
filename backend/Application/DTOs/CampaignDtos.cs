@@ -8,6 +8,8 @@ public class PageDTO
     public int Impressions { get; set; }
     public int Clicks { get; set; }
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double Spend { get; set; }
     public double Revenue { get; set; }
 
@@ -41,6 +43,7 @@ public class PlatformPageDTO : PageDTO
 {
     public Currency Currency { get; set; }
     public DateTimeOffset? LastSyncedAt { get; set; }
+    public List<UnrecoveredDateGapDto> UnrecoveredGaps { get; set; } = new();
 
     // camps table
     public IEnumerable<CampsTable> CampRow { get; set; }
@@ -59,6 +62,8 @@ public class PlatformsTable
     public int Clicks { get; set; }
     public double CTR { get; set; }
     public int Conversions { get; set; }
+    public int? Purchases { get; set; }
+    public int? Leads { get; set; }
     public double CPA { get; set; }
     public int PlatformId { get; set; }
     public Currency Currency { get; set; }
@@ -71,6 +76,8 @@ public class CampsTable
     public double Spend { set; get; }
     public double Revenue { set; get; }
     public double ROAS { set; get; }
+    public int? Purchases { set; get; }
+    public int? Leads { set; get; }
     public DateTimeOffset StartDate { set; get; }
     public int CampaignId { get; set; }
     public int PlatformId { get; set; }

@@ -131,6 +131,8 @@ public class AdSetService : IAdSetService
                 Spend = daily.Spend,
                 Revenue = daily.Revenue,
                 Conversions = daily.Conversions,
+                Purchases = daily.Purchases,
+                Leads = daily.Leads,
                 ROAS = Divide(daily.Revenue, daily.Spend),
                 CPA = Divide(daily.Spend, daily.Conversions),
                 CTR = Divide(daily.Clicks, daily.Impressions) * 100,
@@ -162,6 +164,8 @@ public class AdSetService : IAdSetService
                 Impressions = adSetTotal.Impressions,
                 Clicks = adSetTotal.Clicks,
                 Conversions = adSetTotal.Conversions,
+                Purchases = adSetTotal.Purchases,
+                Leads = adSetTotal.Leads,
                 CPA = Divide(adSetTotal.Spend, adSetTotal.Conversions),
                 ROAS = Divide(adSetTotal.Revenue, adSetTotal.Spend),
                 CTR = Divide(adSetTotal.Clicks, adSetTotal.Impressions) * 100,
@@ -187,6 +191,8 @@ public class AdSetService : IAdSetService
             Impressions = total.Impressions,
             Clicks = total.Clicks,
             Conversions = total.Conversions,
+            Purchases = total.Purchases,
+            Leads = total.Leads,
 
             CPA = Divide(total.Spend, total.Conversions),
             ROAS = Divide(total.Revenue, total.Spend),
@@ -204,14 +210,16 @@ public class AdSetService : IAdSetService
     }
 
 
-    public static (double Spend, double Revenue, int Impressions, int Clicks, int Conversions) SumMetrics(IEnumerable<AdDailyMetrics> metrics)
+    public static (double Spend, double Revenue, int Impressions, int Clicks, int Conversions, int? Purchases, int? Leads) SumMetrics(IEnumerable<AdDailyMetrics> metrics)
     {
         var total = (
             Spend: 0.0,
             Revenue: 0.0,
             Impressions: 0,
             Clicks: 0,
-            Conversions: 0
+            Conversions: 0,
+            Purchases: (int?)null,
+            Leads: (int?)null
         );
 
         foreach (var metric in metrics)
@@ -221,19 +229,25 @@ public class AdSetService : IAdSetService
             total.Impressions += metric.Impressions;
             total.Clicks += metric.Clicks;
             total.Conversions += metric.Conversions;
+            if (metric.Purchases.HasValue)
+                total.Purchases = (total.Purchases ?? 0) + metric.Purchases.Value;
+            if (metric.Leads.HasValue)
+                total.Leads = (total.Leads ?? 0) + metric.Leads.Value;
         }
 
         return total;
     }
 
-    public static (double Spend, double Revenue, int Impressions, int Clicks, int Conversions) SumMetrics(IEnumerable<DailyAssetGroupMetrics> metrics)
+    public static (double Spend, double Revenue, int Impressions, int Clicks, int Conversions, int? Purchases, int? Leads) SumMetrics(IEnumerable<DailyAssetGroupMetrics> metrics)
     {
         var total = (
             Spend: 0.0,
             Revenue: 0.0,
             Impressions: 0,
             Clicks: 0,
-            Conversions: 0
+            Conversions: 0,
+            Purchases: (int?)null,
+            Leads: (int?)null
         );
 
         foreach (var metric in metrics)
@@ -277,6 +291,8 @@ public class AdSetService : IAdSetService
                 Spend = daily.Spend,
                 Revenue = daily.Revenue,
                 Conversions = daily.Conversions,
+                Purchases = daily.Purchases,
+                Leads = daily.Leads,
                 ROAS = Divide(daily.Revenue, daily.Spend),
                 CPA = Divide(daily.Spend, daily.Conversions),
                 CTR = Divide(daily.Clicks, daily.Impressions) * 100,
@@ -329,6 +345,8 @@ public class AdSetService : IAdSetService
             Impressions = total.Impressions,
             Clicks = total.Clicks,
             Conversions = total.Conversions,
+            Purchases = total.Purchases,
+            Leads = total.Leads,
 
             CPA = Divide(total.Spend, total.Conversions),
             ROAS = Divide(total.Revenue, total.Spend),

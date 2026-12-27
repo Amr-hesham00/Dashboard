@@ -35,6 +35,8 @@ public class CampPageDTO
     public double Impressions { set; get; }
     public double Clicks { set; get; }
     public double Conversions { set; get; }
+    public int? Purchases { set; get; }
+    public int? Leads { set; get; }
     public double Revenue { set; get; }
 
     public double CPA { set; get; }

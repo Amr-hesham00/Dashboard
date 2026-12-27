@@ -25,7 +25,7 @@ import {
   aggregateTimeSeriesByMonth,
 } from '../mock/mockData';
 import metaIcon from '../assets/meta-icon.webp';
-import { syncGoogleAdsPlatformApi } from '../api/googleAds';
+import { syncIntegrationPlatformApi } from '../api/integrations';
 import KpiMetricBadge from './KpiMetricBadge';
 import PeriodSelector, { getPresetDates } from './PeriodSelector';
 
@@ -563,6 +563,14 @@ export default function ClientDetailsPage() {
   const dateRange = periodConfig.label;
   const [refreshing, setRefreshing] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [toastType, setToastType] = useState('success');
+  const toastTimerRef = useRef(null);
+  const showToast = (message, type = 'success', duration = 3500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastType(type);
+    setToastMsg(message);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), duration);
+  };
 
   // ─── Spend vs Revenue Chart Selectable Metrics State ──────────────
   const [selectedMetrics, setSelectedMetrics] = useState(['spend', 'revenue']);
@@ -626,10 +634,10 @@ export default function ClientDetailsPage() {
 
   // ─── Platform Connection State ──────────────────────────────────
   const getDefaultPlatforms = () => ({
-    meta: { connected: true, accountId: 'act_948291048', lastSync: null, lastSyncedAt: null },
-    google: { connected: true, accountId: '839-201-9482', lastSync: null, lastSyncedAt: null },
-    snapchat: { connected: true, accountId: 'org_snap_88291', lastSync: null, lastSyncedAt: null },
-    tiktok: { connected: true, accountId: 'tt_adv_7194819', lastSync: null, lastSyncedAt: null },
+    meta: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    google: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    snapchat: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
+    tiktok: { connected: false, accountId: '', lastSync: null, lastSyncedAt: null },
   });
 
   const overviewSyncStorageKey = `client_overview_sync_${id}`;
@@ -712,22 +720,37 @@ export default function ClientDetailsPage() {
             platforms: normalized.platforms?.length ? normalized.platforms : (prev?.platforms || []),
           }));
 
-          if (Array.isArray(normalized.platforms) && normalized.platforms.length > 0) {
+          if (Array.isArray(normalized.platforms)) {
             setPlatformsState((prev) => {
-              const next = { ...prev };
+              const next = {
+                meta: { ...(prev?.meta || {}), connected: false, accountId: '' },
+                google: { ...(prev?.google || {}), connected: false, accountId: '' },
+                snapchat: { ...(prev?.snapchat || {}), connected: false, accountId: '' },
+                tiktok: { ...(prev?.tiktok || {}), connected: false, accountId: '' },
+              };
+              const seenConnectedKeys = new Set();
               normalized.platforms.forEach((p) => {
                 const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
                 if (k) {
                   const current = next[k] || {};
+                  const serverConnected = p.connected !== undefined ? Boolean(p.connected) : (p.status === 'Connected');
+                  // Don't let an orphaned NotConnected duplicate row overwrite a Connected row for the same platform
+                  if (!serverConnected && seenConnectedKeys.has(k)) {
+                    return;
+                  }
+                  if (serverConnected) {
+                    seenConnectedKeys.add(k);
+                  }
                   next[k] = {
                     ...current,
-                    connected: p.connected !== undefined ? p.connected : (p.status === 'Connected'),
+                    connected: serverConnected,
                     accountId: p.accountId || current.accountId,
                     lastSyncedAt: p.lastSyncedAt || current.lastSyncedAt || null,
                     lastSyncDate: p.lastSyncedAt ? new Date(p.lastSyncedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : current.lastSyncDate,
                   };
                 }
               });
+              try { localStorage.setItem(platformsStorageKey, JSON.stringify(next)); } catch { }
               return next;
             });
           }
@@ -826,6 +849,8 @@ export default function ClientDetailsPage() {
           impressions: overviewData?.impressions ?? rawClientObj?.impressions ?? 0,
           clicks: overviewData?.clicks ?? rawClientObj?.clicks ?? 0,
           conversions: overviewData?.conversions ?? rawClientObj?.conversions ?? 0,
+          purchases: overviewData?.purchases ?? null,
+          leads: overviewData?.leads ?? null,
           roas: overviewData?.roas ?? rawClientObj?.roas ?? 0,
           actualROAS: overviewData?.roas ?? rawClientObj?.actualROAS ?? rawClientObj?.roas ?? 0,
           ctr: overviewData?.ctr ?? rawClientObj?.ctr ?? 0,
@@ -1049,6 +1074,8 @@ export default function ClientDetailsPage() {
             cpm: Number(pData.cpm) || 0,
             cpa: Number(pData.cpa) || 0,
             conversions: Number(pData.conversions) || 0,
+            purchases: pData.purchases != null ? Number(pData.purchases) : null,
+            leads: pData.leads != null ? Number(pData.leads) : null,
             conversionRate: Number(pData.conversionRate) || 0,
           },
         };
@@ -1129,26 +1156,58 @@ export default function ClientDetailsPage() {
     }
   }, [activeTab, id, periodConfig.startDate, periodConfig.endDate, loadOverviewData, loadPlatformData, loadSharedClientInfo]);
 
+  const SYNC_PLATFORM_SLUGS = { google: 'google-ads', meta: 'meta-ads' };
+
+  const resolvePlatformRecord = (clientObj, platformKey) => {
+    const record = clientObj?.platforms?.find((p) => {
+      const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
+      return k === platformKey;
+    });
+    let platformId = record?.id ?? record?.platformId;
+    if (!platformId && Array.isArray(overviewPlatformRowsRef.current)) {
+      const row = overviewPlatformRowsRef.current.find(
+        (r) => mapPlatformTypeToKey(r.platformName ?? r.platformType) === platformKey
+      );
+      if (row) platformId = row.platformId;
+    }
+    const isConnected = record
+      ? (record.connected !== undefined ? Boolean(record.connected) : record.status === 'Connected')
+      : false;
+    return { record, platformId, isConnected };
+  };
+
   const handleRefreshPlatform = async (platformKey) => {
     setPlatformRefreshing((prev) => ({ ...prev, [platformKey]: true }));
+    const platformLabel = TABS.find((t) => t.key === platformKey)?.label || platformKey;
     try {
       let syncTimeIso = null;
-      if (platformKey === 'google') {
+      const syncSlug = SYNC_PLATFORM_SLUGS[platformKey];
+      if (syncSlug) {
         let currentClient = clientRef.current;
-        let platformRecord = currentClient?.platforms?.find((p) => {
-          const k = mapPlatformTypeToKey(p.platformType || p.key, p.platformName);
-          return k === 'google';
-        });
-        let platformId = platformRecord?.id ?? platformRecord?.platformId;
-        if (!platformId && Array.isArray(overviewPlatformRowsRef.current)) {
-          const row = overviewPlatformRowsRef.current.find((r) => mapPlatformTypeToKey(r.platformName ?? r.platformType) === 'google');
-          if (row) platformId = row.platformId;
+        let { record: platformRecord, platformId, isConnected } = resolvePlatformRecord(currentClient, platformKey);
+        if (!platformId || !platformRecord) {
+          currentClient = await loadSharedClientInfo(id);
+          ({ record: platformRecord, platformId, isConnected } = resolvePlatformRecord(currentClient, platformKey));
         }
-        if (platformId) {
-          const syncRes = await syncGoogleAdsPlatformApi(id, platformId);
-          if (syncRes?.lastSyncedAt) {
-            syncTimeIso = syncRes.lastSyncedAt;
-          }
+        if (!platformId || !isConnected) {
+          setPlatformsState((prev) => {
+            const updated = {
+              ...prev,
+              [platformKey]: {
+                ...(prev[platformKey] || {}),
+                connected: false,
+                accountId: platformRecord?.accountId || '',
+              },
+            };
+            try { localStorage.setItem(platformsStorageKey, JSON.stringify(updated)); } catch { }
+            return updated;
+          });
+          showToast(`${platformLabel} is not connected for this client. Connect a ${platformLabel} account first.`, 'warning', 4500);
+          return;
+        }
+        const syncRes = await syncIntegrationPlatformApi(syncSlug, id, platformId);
+        if (syncRes?.lastSyncedAt) {
+          syncTimeIso = syncRes.lastSyncedAt;
         }
       }
       await loadPlatformData(platformKey, true);
@@ -1161,7 +1220,7 @@ export default function ClientDetailsPage() {
           ...prev,
           [platformKey]: {
             ...current,
-            connected: true,
+            connected: syncSlug ? true : Boolean(current.connected),
             lastSyncedAt: syncTimestamp,
             lastSync: now,
             lastSyncDate: nowDate,
@@ -1170,18 +1229,15 @@ export default function ClientDetailsPage() {
         try { localStorage.setItem(platformsStorageKey, JSON.stringify(updated)); } catch { }
         return updated;
       });
-      const platformLabel = TABS.find((t) => t.key === platformKey)?.label || platformKey;
-      setToastMsg(`${platformLabel} data refreshed successfully!`);
-      setTimeout(() => setToastMsg(''), 3000);
+      showToast(`${platformLabel} data refreshed successfully!`, 'success', 3000);
     } catch (err) {
-      if (err?.inProgress || err?.errorCode === 'sync_already_in_progress') {
-        setToastMsg('Synchronization is already in progress for this platform.');
+      if (err?.inProgress || err?.errorCode === 'sync_in_progress') {
+        showToast(`A ${platformLabel} sync is already running.`, 'warning');
       } else if (err?.partiallySucceeded) {
-        setToastMsg(`${platformKey} sync partially succeeded; retry to finish remaining dates.`);
+        showToast(`${platformLabel} sync partially succeeded; retry to finish remaining dates.`, 'warning');
       } else {
-        setToastMsg(`Failed to refresh ${platformKey} data.`);
+        showToast(err?.message || `Failed to refresh ${platformLabel} data.`, 'error', 5000);
       }
-      setTimeout(() => setToastMsg(''), 3500);
     } finally {
       setPlatformRefreshing((prev) => ({ ...prev, [platformKey]: false }));
     }
@@ -1630,6 +1686,8 @@ export default function ClientDetailsPage() {
             clicks: Number(row.clicks) || 0,
             ctr: Number(row.ctr) || 0,
             conversions: Number(row.conversions) || 0,
+            purchases: row.purchases != null ? Number(row.purchases) : null,
+            leads: row.leads != null ? Number(row.leads) : null,
             cpa: Number(row.cpa) || 0,
             cpc: row.clicks > 0 ? Number((row.spend / row.clicks).toFixed(2)) : 0,
             cpm: row.impressions > 0 ? Number(((row.spend / row.impressions) * 1000).toFixed(2)) : 0,
@@ -2142,8 +2200,7 @@ export default function ClientDetailsPage() {
       tabDataCacheRef.current = {};
       invalidateClientsCache();
 
-      setToastMsg(`Reporting currency changed to ${currName} (${getCurrencySymbol(currName).trim()})`);
-      setTimeout(() => setToastMsg(''), 3500);
+      showToast(`Reporting currency changed to ${currName} (${getCurrencySymbol(currName).trim()})`, 'success');
 
       await loadSharedClientInfo(id);
       if (activeTab === 'overview') {
@@ -2153,8 +2210,7 @@ export default function ClientDetailsPage() {
       }
     } catch (err) {
       console.error('Failed to change reporting currency:', err);
-      setToastMsg(err.message || 'Failed to change reporting currency.');
-      setTimeout(() => setToastMsg(''), 3500);
+      showToast(err.message || 'Failed to change reporting currency.', 'error');
     } finally {
       setUpdatingCurrency(false);
     }
@@ -2162,35 +2218,69 @@ export default function ClientDetailsPage() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    tabDataCacheRef.current = {};
-    const now = 'Just now';
-    const syncTimestamp = new Date().toISOString();
-    const nowDate = new Date(syncTimestamp).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    const updatedOverview = { lastSync: now, lastSyncDate: nowDate, lastSyncedAt: syncTimestamp };
-    setOverviewLastSync(updatedOverview);
-    try { localStorage.setItem(overviewSyncStorageKey, JSON.stringify(updatedOverview)); } catch { }
-
-    setPlatformsState((prev) => {
-      const updated = {};
-      Object.keys(prev).forEach((k) => {
-        updated[k] = { ...prev[k], lastSync: now, lastSyncDate: nowDate, lastSyncedAt: syncTimestamp };
-      });
-      try { localStorage.setItem(platformsStorageKey, JSON.stringify(updated)); } catch { }
-      return updated;
-    });
+    const syncFailures = [];
+    const syncSuccesses = [];
 
     try {
-      await loadSharedClientInfo(id);
+      const currentClient = (await loadSharedClientInfo(id)) || clientRef.current;
+      const connectedTargets = Object.entries(SYNC_PLATFORM_SLUGS)
+        .map(([platformKey, slug]) => {
+          const { platformId, isConnected } = resolvePlatformRecord(currentClient, platformKey);
+          return isConnected && platformId ? { platformKey, slug, platformId, label: TABS.find((t) => t.key === platformKey)?.label || platformKey } : null;
+        })
+        .filter(Boolean);
+
+      if (connectedTargets.length > 0) {
+        connectedTargets.forEach((t) =>
+          setPlatformRefreshing((prev) => ({ ...prev, [t.platformKey]: true }))
+        );
+        const results = await Promise.allSettled(
+          connectedTargets.map((t) => syncIntegrationPlatformApi(t.slug, id, t.platformId))
+        );
+        results.forEach((res, idx) => {
+          const target = connectedTargets[idx];
+          if (res.status === 'fulfilled') {
+            syncSuccesses.push(target.label);
+          } else {
+            const err = res.reason;
+            const reason = err?.inProgress || err?.errorCode === 'sync_in_progress'
+              ? 'sync already in progress'
+              : err?.partiallySucceeded
+                ? 'partially succeeded'
+                : (err?.message || 'sync failed');
+            syncFailures.push(`${target.label}: ${reason}`);
+          }
+        });
+        connectedTargets.forEach((t) =>
+          setPlatformRefreshing((prev) => ({ ...prev, [t.platformKey]: false }))
+        );
+      }
+
+      tabDataCacheRef.current = {};
+      const now = 'Just now';
+      const syncTimestamp = new Date().toISOString();
+      const nowDate = new Date(syncTimestamp).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const updatedOverview = { lastSync: now, lastSyncDate: nowDate, lastSyncedAt: syncTimestamp };
+      setOverviewLastSync(updatedOverview);
+      try { localStorage.setItem(overviewSyncStorageKey, JSON.stringify(updatedOverview)); } catch { }
+
       if (activeTab === 'overview') {
         await loadOverviewData(true);
       } else if (['meta', 'google', 'snapchat', 'tiktok'].includes(activeTab)) {
         await loadPlatformData(activeTab, true);
       }
-      setToastMsg('Data refreshed successfully!');
-      setTimeout(() => setToastMsg(''), 3000);
+
+      if (syncFailures.length > 0 && syncSuccesses.length > 0) {
+        showToast(`Synced ${syncSuccesses.join(', ')}. Issues — ${syncFailures.join('; ')}`, 'warning', 6000);
+      } else if (syncFailures.length > 0) {
+        showToast(`Refresh completed with errors — ${syncFailures.join('; ')}`, 'error', 6000);
+      } else {
+        showToast('Data refreshed successfully!', 'success', 3000);
+      }
     } catch {
-      setToastMsg('Failed to refresh data.');
+      showToast('Failed to refresh data.', 'error');
     } finally {
+      setPlatformRefreshing((prev) => ({ ...prev, google: false, meta: false }));
       setRefreshing(false);
     }
   };
@@ -2508,8 +2598,8 @@ export default function ClientDetailsPage() {
                         key={curr}
                         type="button"
                         className={`dropdown-item px-3 py-2 rounded-2 d-flex align-items-center justify-content-between my-0.5 ${isSelected
-                            ? 'bg-primary text-white fw-bold shadow-xs'
-                            : 'text-body-emphasis fw-semibold'
+                          ? 'bg-primary text-white fw-bold shadow-xs'
+                          : 'text-body-emphasis fw-semibold'
                           }`}
                         style={{ fontSize: '0.88rem' }}
                         onClick={() => handleReportingCurrencyChange(curr)}
@@ -3104,7 +3194,23 @@ export default function ClientDetailsPage() {
                                 {plat.kpis.ctr.toFixed(2)}%
                               </span>
                             </td>
-                            <td className="fw-bold text-body-emphasis">{plat.kpis.conversions.toLocaleString()}</td>
+                            <td className="fw-bold text-body-emphasis">
+                              <div>{plat.kpis.conversions.toLocaleString()}</div>
+                              {(plat.kpis.purchases != null || plat.kpis.leads != null) && (
+                                <div className="d-flex gap-1.5 mt-0.5 flex-wrap" style={{ fontSize: '0.68rem' }}>
+                                  {plat.kpis.purchases != null && (
+                                    <span className="badge bg-success-subtle text-success-emphasis border border-success-subtle fw-semibold px-1.5 py-0">
+                                      Purchases: {plat.kpis.purchases.toLocaleString()}
+                                    </span>
+                                  )}
+                                  {plat.kpis.leads != null && (
+                                    <span className="badge bg-info-subtle text-info-emphasis border border-info-subtle fw-semibold px-1.5 py-0">
+                                      Leads: {plat.kpis.leads.toLocaleString()}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
                             <td className="pe-4 fw-semibold text-body-emphasis">{clientCurrSymbol}{plat.kpis.cpa.toFixed(2)}</td>
                           </tr>
                         );
@@ -3632,13 +3738,14 @@ export default function ClientDetailsPage() {
             platformKey={activeTab}
             isLoading={!!platformTabState[activeTab]?.loading}
             errorMessage={platformTabState[activeTab]?.error}
-            connectionState={platformsState[activeTab] || { connected: true, accountId: 'act_948291048', lastSync: '10m ago', lastSyncDate: 'Aug 18, 2026, 04:30 PM' }}
+            connectionState={platformsState[activeTab] || { connected: false, accountId: '', lastSync: null, lastSyncDate: null }}
             onReconnect={() => handleReconnectPlatform(activeTab)}
             onRefresh={() => handleRefreshPlatform(activeTab)}
             isRefreshing={!!platformRefreshing[activeTab]}
             dateRange={dateRange}
             clientName={client?.companyName}
             clientId={id}
+            businessModel={client?.businessModel ?? client?.model}
             clientMultiplier={1}
           />
         )}
@@ -4197,9 +4304,31 @@ export default function ClientDetailsPage() {
 
       {/* ─── Toast Notification ─────────────────────────────────── */}
       {toastMsg && (
-        <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090 }}>
-          <div className="alert alert-success d-flex align-items-center gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small">
-            <IconCheck /> {toastMsg}
+        <div className="position-fixed bottom-0 end-0 m-4 no-print" style={{ zIndex: 1090, maxWidth: '420px' }}>
+          <div
+            className={`alert ${toastType === 'error'
+              ? 'alert-danger'
+              : toastType === 'warning'
+                ? 'alert-warning'
+                : 'alert-success'
+              } d-flex align-items-center justify-content-between gap-2 shadow-lg mb-0 rounded-3 py-2 px-3 small`}
+            role="alert"
+          >
+            <div className="d-flex align-items-center gap-2">
+              {toastType === 'error' || toastType === 'warning' ? (
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+              ) : (
+                <IconCheck />
+              )}
+              <span>{toastMsg}</span>
+            </div>
+            <button
+              type="button"
+              className="btn-close flex-shrink-0"
+              style={{ fontSize: '0.65rem' }}
+              onClick={() => setToastMsg('')}
+              aria-label="Close"
+            ></button>
           </div>
         </div>
       )}
@@ -4212,7 +4341,7 @@ export default function ClientDetailsPage() {
 // PLATFORM TAB SUB-COMPONENT
 // ════════════════════════════════════════════════════════════════════
 
-function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, connectionState, onReconnect, onRefresh, isRefreshing, dateRange, clientName, clientId, clientMultiplier = 1 }) {
+function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, connectionState, onReconnect, onRefresh, isRefreshing, dateRange, clientName, clientId, businessModel, clientMultiplier = 1 }) {
   const navigate = useNavigate();
   const [platCampSortField, setPlatCampSortField] = useState('spend');
   const [platCampSortDir, setPlatCampSortDir] = useState('desc');
@@ -4366,6 +4495,13 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
   const cpaVal = Number(rawKpis.cpa) || (conversionsVal > 0 ? spendVal / conversionsVal : 0);
   const conversionRateVal = Number(rawKpis.conversionRate) || (clicksVal > 0 ? (conversionsVal / clicksVal) * 100 : 0);
 
+  const hasSeparatePurchases = rawKpis.purchases != null;
+  const hasSeparateLeads = rawKpis.leads != null;
+  const isLeadModel = businessModel === 1 || String(businessModel || '').toLowerCase() === 'lead';
+  const conversionsLabel = (hasSeparatePurchases || hasSeparateLeads)
+    ? (isLeadModel ? 'Conversions (Leads)' : 'Conversions (Purchases)')
+    : 'Conversions';
+
   const kpis = {
     spend: spendVal,
     revenue: revenueVal,
@@ -4376,6 +4512,8 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
     impressions: impressionsVal,
     clicks: clicksVal,
     conversions: conversionsVal,
+    purchases: hasSeparatePurchases ? Number(rawKpis.purchases) : null,
+    leads: hasSeparateLeads ? Number(rawKpis.leads) : null,
     cpa: cpaVal,
     conversionRate: conversionRateVal,
   };
@@ -4398,7 +4536,9 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
     { key: 'cpm', label: 'CPM', format: 'currency', color: 'secondary', change: changes.cpm ?? -2.5 },
     { key: 'impressions', label: 'Impressions', format: 'number', color: 'info', change: changes.impressions ?? 8.5 },
     { key: 'clicks', label: 'Clicks', format: 'number', color: 'primary', change: changes.clicks ?? 10.0 },
-    { key: 'conversions', label: 'Conversions', format: 'number', color: 'success', change: changes.conversions ?? 12.0 },
+    { key: 'conversions', label: conversionsLabel, format: 'number', color: 'success', change: changes.conversions ?? 12.0 },
+    ...(hasSeparatePurchases ? [{ key: 'purchases', label: 'Purchases', format: 'number', color: 'success', change: 0 }] : []),
+    ...(hasSeparateLeads ? [{ key: 'leads', label: 'Leads', format: 'number', color: 'info', change: 0 }] : []),
     { key: 'cpa', label: 'CPA', format: 'currency', color: 'warning', change: changes.cpa ?? -5.0 },
     { key: 'conversionRate', label: 'Conversion Rate', format: 'percent', color: 'success', change: changes.conversionRate ?? 4.5 },
   ];
@@ -4432,46 +4572,6 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
 
   return (
     <div>
-      {/* Simple, Friendly Disconnection Notice */}
-      {!isConnected && (
-        <div className="alert bg-warning-subtle border-0 rounded-3 p-3 p-md-4 mb-4 shadow-sm">
-          <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
-            <div className="d-flex align-items-center gap-3">
-              <div
-                className="rounded-circle bg-warning bg-opacity-25 text-warning-emphasis d-flex align-items-center justify-content-center flex-shrink-0"
-                style={{ width: 44, height: 44 }}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-              </div>
-              <div>
-                <h6 className="fw-bold mb-1 text-body-emphasis">{platform.label} is currently disconnected for {clientName}</h6>
-                <p className="text-secondary small mb-0">
-                  Showing saved results from your last sync ({connectionState?.lastSyncDate || connectionState?.lastSync || 'earlier'}). Reconnect your account anytime to fetch live updates.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex-shrink-0">
-              <button
-                className="btn btn-warning btn-sm d-inline-flex align-items-center gap-2 px-3 py-2 fw-semibold rounded-2 shadow-xs"
-                onClick={onReconnect}
-                title={`Reconnect ${platform.label}`}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                </svg>
-                <span>Reconnect Platform</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ─── Platform KPIs & Interval Bar with Customize KPIs Button & Platform Refresh Button ─── */}
       <div className="mb-4">
         <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
@@ -4493,9 +4593,9 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
               type="button"
               className="btn btn-sm btn-primary d-inline-flex align-items-center gap-2 px-3 py-1.5 rounded-2 shadow-sm fw-semibold"
               onClick={onRefresh}
-              disabled={isRefreshing}
-              title={`Refresh ${platform.label} data`}
-              aria-label={`Refresh ${platform.label} data`}
+              disabled={isRefreshing || !isConnected}
+              title={!isConnected ? `${platform.label || platformKey} is not connected for this client` : `Refresh ${platform.label || platformKey} data`}
+              aria-label={`Refresh ${platform.label || platformKey} data`}
             >
               <IconRefresh spinning={isRefreshing} />
               <span>{isRefreshing ? 'Syncing...' : `Refresh ${platform.label ? platform.label.replace(/\s+Ads$/i, '') : ''}`}</span>
@@ -4542,7 +4642,7 @@ function PlatformTabContent({ platform, platformKey, isLoading, errorMessage, co
 
         {/* Dynamic KPI Cards Grid (Strictly platform-specific to this client) */}
         <div className="kpi-grid-5">
-          {pinnedKPIs.map((key) => {
+          {[...pinnedKPIs, ...(hasSeparatePurchases && !pinnedKPIs.includes('purchases') ? ['purchases'] : []), ...(hasSeparateLeads && !pinnedKPIs.includes('leads') ? ['leads'] : [])].map((key) => {
             const kpiDef = availablePlatformKPIs.find((k) => k.key === key);
             if (!kpiDef) return null;
             const rawVal = kpis[key];

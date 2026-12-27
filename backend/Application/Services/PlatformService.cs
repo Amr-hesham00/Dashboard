@@ -1,4 +1,5 @@
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Domain.Entities;
@@ -98,6 +99,7 @@ public class PlatformService : IPlatformService
             LastBackfillAt = platform.LastBackfillAt,
             LastSyncStatus = platform.LastSyncStatus?.ToString(),
             LastSyncError = platform.LastSyncError,
+            UnrecoveredGaps = SyncGapHelper.ParseGaps(platform.UnrecoveredSyncGapsJson),
             CampaignsCount = pCampaigns.Count
         };
     }

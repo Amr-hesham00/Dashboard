@@ -1,11 +1,13 @@
 using Dashboard.API.Controllers;
 using Dashboard.Application.DTOs;
+using Dashboard.Application.Helpers;
 using Dashboard.Application.Interfaces;
 using Dashboard.Application.Interfaces.Services;
 using Dashboard.Application.Services;
 using Dashboard.Domain.Entities;
 using Dashboard.Domain.Enums;
 using Dashboard.Infrastructure;
+using Dashboard.Infrastructure.OAuth;
 using Dashboard.Infrastructure.Repositories;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -37,7 +39,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
     private readonly FakeTimeProvider _timeProvider;
     private readonly IConfiguration _configuration;
     private readonly IDataProtectionProvider _dataProtectionProvider;
-    private readonly GoogleOAuthStateStore _stateStore;
+    private readonly OAuthStateStore _stateStore;
 
     public GoogleAdsDiscoveryAndSelectionTests()
     {
@@ -55,52 +57,12 @@ public class GoogleAdsDiscoveryAndSelectionTests
             .Build();
 
         _dataProtectionProvider = new EphemeralDataProtectionProvider();
-        _stateStore = new GoogleOAuthStateStore(_timeProvider);
-    }
-
-    private sealed class TestableGoogleAdsService : GoogleAdsService
-    {
-        private readonly Func<string, string?, IReadOnlyList<string>> _listAccessibleFunc;
-        private readonly Func<string, IReadOnlyList<GoogleAdsCustomerAccountDto>> _queryDirectAccountsFunc;
-
-        public List<string> QueriedAccessibleCustomerIds { get; } = new();
-
-        public TestableGoogleAdsService(
-            IGoogleOAuthService googleOAuthService,
-            IUnitOfWork unitOfWork,
-            IConfiguration configuration,
-            TimeProvider timeProvider,
-            ILogger<GoogleAdsService> logger,
-            Func<string, string?, IReadOnlyList<string>> listAccessibleFunc,
-            Func<string, IReadOnlyList<GoogleAdsCustomerAccountDto>> queryDirectAccountsFunc)
-            : base(googleOAuthService, unitOfWork, configuration, timeProvider, logger)
-        {
-            _listAccessibleFunc = listAccessibleFunc;
-            _queryDirectAccountsFunc = queryDirectAccountsFunc;
-        }
-
-        protected override Task<IReadOnlyList<string>> ListAccessibleCustomerResourceNamesAsync(
-            string refreshToken,
-            string? accessToken,
-            CancellationToken cancellationToken)
-        {
-            return Task.FromResult(_listAccessibleFunc(refreshToken, accessToken));
-        }
-
-        protected override Task<IReadOnlyList<GoogleAdsCustomerAccountDto>> QueryDirectAdvertiserAccountsAsync(
-            string refreshToken,
-            string? accessToken,
-            string accessibleCustomerId,
-            CancellationToken cancellationToken)
-        {
-            QueriedAccessibleCustomerIds.Add(accessibleCustomerId);
-            return Task.FromResult(_queryDirectAccountsFunc(accessibleCustomerId));
-        }
+        _stateStore = new OAuthStateStore(_timeProvider);
     }
 
     private (
-        GoogleOAuthService OAuthService,
-        TestableGoogleAdsService AdsService,
+        PlatformConnectionService OAuthService,
+        TestGoogleAdsPlatformHarness AdsService,
         AppDbContext DbContext,
         UnitOfWork UnitOfWork)
         CreateTestHarness(
@@ -139,14 +101,17 @@ public class GoogleAdsDiscoveryAndSelectionTests
         var handler = httpHandler ?? new Mock<HttpMessageHandler>().Object;
         var httpClient = new HttpClient(handler);
 
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            _configuration,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             _dataProtectionProvider,
             _stateStore,
-            _configuration,
             _timeProvider,
-            Mock.Of<ILogger<GoogleOAuthService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>());
 
         var defaultListFunc = listAccessibleFunc ?? ((_, _) => new[]
         {
@@ -224,16 +189,23 @@ public class GoogleAdsDiscoveryAndSelectionTests
             };
         });
 
-        var adsService = new TestableGoogleAdsService(
-            oauthService,
-            uow,
-            _configuration,
-            _timeProvider,
-            Mock.Of<ILogger<GoogleAdsService>>(),
-            defaultListFunc,
-            defaultQueryFunc);
+        var adsService = new TestGoogleAdsPlatformHarness
+        {
+            ListAccessibleFunc = defaultListFunc,
+            QueryDirectAccountsFunc = defaultQueryFunc
+        };
 
-        return (oauthService, adsService, dbContext, uow);
+        var connectionServiceWithAds = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
+            uow,
+            _dataProtectionProvider,
+            _stateStore,
+            _timeProvider,
+            Mock.Of<ILogger<PlatformConnectionService>>(),
+            new IPlatformAdsService[] { adsService });
+        adsService.AttachServices(connectionServiceWithAds, uow, _timeProvider);
+
+        return (connectionServiceWithAds, adsService, dbContext, uow);
     }
 
     private async Task<OAuthConnection> SeedConnectedUserAsync(
@@ -494,13 +466,13 @@ public class GoogleAdsDiscoveryAndSelectionTests
             clientA.Id);
 
         // Assert:
-        // 1. Client A's Google Ads association is deactivated/cleared
+        // 1. Client A's Google Ads connection is deactivated while retaining its original Google Ads account identity
         Assert.True(disconnectResult.Success);
         var platformA = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
         Assert.Equal(PlatformStatus.NotConnected, platformA.Status);
-        Assert.Null(platformA.ExternalAccountId);
-        Assert.Null(platformA.AccountName);
-        Assert.Null(platformA.ManagerAccountId);
+        Assert.Equal("1757564917", platformA.ExternalAccountId);
+        Assert.Equal("Alshiaka test client acc", platformA.AccountName);
+        Assert.Equal("3674643588", platformA.ManagerAccountId);
         Assert.Null(platformA.OAuthConnectionId);
 
         // 2. UserA's Google OAuth connection and stored tokens remain intact
@@ -550,6 +522,61 @@ public class GoogleAdsDiscoveryAndSelectionTests
         var platform = await db.platform.SingleAsync(p => p.ClientId == client.Id && p.PlatformType == PlatformType.GoogleAds);
         Assert.Equal(PlatformStatus.NotConnected, platform.Status);
         Assert.Null(platform.ExternalAccountId);
+    }
+
+    [Fact]
+    public async Task OneToOneGoogleAdsAssociation_EnforcesOriginalAccountAcrossConnectDisconnectReconnect()
+    {
+        // Arrange: UserA has Client A, Client B, and access to Google Ads accounts 1757564917 (X) and 9750530064 (Y)
+        var (_, adsService, db, _) = CreateTestHarness();
+        await SeedConnectedUserAsync(db, UserA);
+        var clientA = await SeedClientAsync(db, UserA, "Client A");
+        var clientB = await SeedClientAsync(db, UserA, "Client B");
+
+        // 1. First connection: Client A -> Account X (Allowed)
+        var firstConnect = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "1757564917" });
+        Assert.True(firstConnect.Success);
+
+        // 5. Change selected Google Ads account while already connected: Client A -> Account Y (Not allowed)
+        var changeWhileConnected = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "9750530064" });
+        Assert.False(changeWhileConnected.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.AccountAssociationImmutable, changeWhileConnected.ErrorCode);
+
+        // 2. Disconnect Account X (Allowed, retains original Google Ads account identity)
+        var disconnect = await adsService.DisconnectClientAccountAsync(UserA, clientA.Id);
+        Assert.True(disconnect.Success);
+
+        var disconnectedPlatform = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
+        Assert.Equal(PlatformStatus.NotConnected, disconnectedPlatform.Status);
+        Assert.Equal("1757564917", disconnectedPlatform.ExternalAccountId);
+
+        // 4. Reconnect Client A -> Account Y while disconnected (Rejected)
+        var reconnectDifferent = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "9750530064" });
+        Assert.False(reconnectDifferent.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.AccountAssociationImmutable, reconnectDifferent.ErrorCode);
+
+        // Also ensure Client B cannot claim Account X while Client A is disconnected
+        var otherClientSteal = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientB.Id, CustomerId = "1757564917" });
+        Assert.False(otherClientSteal.Success);
+        Assert.Equal(GoogleOAuthErrorCodes.CustomerAlreadyLinked, otherClientSteal.ErrorCode);
+
+        // 3. Reconnect Client A -> Account X (Allowed)
+        var reconnectSame = await adsService.AssociateAccountWithClientAsync(
+            UserA,
+            new SelectGoogleAdsAccountRequestDto { ClientId = clientA.Id, CustomerId = "1757564917" });
+        Assert.True(reconnectSame.Success);
+
+        var reconnectedPlatform = await db.platform.SingleAsync(p => p.ClientId == clientA.Id && p.PlatformType == PlatformType.GoogleAds);
+        Assert.Equal(PlatformStatus.Connected, reconnectedPlatform.Status);
+        Assert.Equal("1757564917", reconnectedPlatform.ExternalAccountId);
     }
 
     [Fact]
@@ -639,7 +666,7 @@ public class GoogleAdsDiscoveryAndSelectionTests
             refreshToken: "1//super_sensitive_refresh_token");
         var client = await SeedClientAsync(db, UserA, "Acme Client");
 
-        var controller = new GoogleAdsController(oauthService, adsService)
+        var controller = new IntegrationsController(oauthService, adsService.SyncService)
         {
             ControllerContext = new ControllerContext
             {
@@ -654,8 +681,8 @@ public class GoogleAdsDiscoveryAndSelectionTests
             }
         };
 
-        // Act 1: GET /api/google-ads/accounts
-        var accountsActionResult = await controller.GetAccessibleAccounts(CancellationToken.None);
+        // Act 1: GET /api/integrations/google-ads/accounts
+        var accountsActionResult = await controller.GetAccessibleAccounts("google-ads", CancellationToken.None);
         var okAccounts = Assert.IsType<OkObjectResult>(accountsActionResult);
         var accountsJson = JsonSerializer.Serialize(okAccounts.Value);
 
@@ -664,12 +691,13 @@ public class GoogleAdsDiscoveryAndSelectionTests
         Assert.DoesNotContain(TestClientSecret, accountsJson);
         Assert.Contains("175-756-4917", accountsJson);
 
-        // Act 2: POST /api/google-ads/accounts/select
+        // Act 2: POST /api/integrations/google-ads/accounts/select
         var selectActionResult = await controller.SelectAccount(
-            new SelectGoogleAdsAccountRequestDto
+            "google-ads",
+            new SelectPlatformAccountRequestDto
             {
                 ClientId = client.Id,
-                CustomerId = "1757564917"
+                AccountId = "1757564917"
             },
             CancellationToken.None);
         var okSelect = Assert.IsType<OkObjectResult>(selectActionResult);
@@ -735,24 +763,24 @@ public class GoogleAdsDiscoveryAndSelectionTests
             new OAuthConnectionRepo(db));
 
         using var httpClient = new HttpClient();
-        var oauthService = new GoogleOAuthService(
+        var googleAdapter = new GoogleOAuthAdapter(
             httpClient,
+            config,
+            Mock.Of<ILogger<GoogleOAuthAdapter>>());
+        var liveGoogleAdsPlatformService = new Dashboard.Infrastructure.Ads.GoogleAdsService(
+            config,
+            Mock.Of<ILogger<Dashboard.Infrastructure.Ads.GoogleAdsService>>());
+        var connectionService = PlatformConnectionService.CreateWithAdapters(
+            new[] { googleAdapter },
             uow,
             dpProvider,
-            new GoogleOAuthStateStore(TimeProvider.System),
-            config,
+            new OAuthStateStore(TimeProvider.System),
             TimeProvider.System,
-            Mock.Of<ILogger<GoogleOAuthService>>());
-
-        var liveAdsService = new GoogleAdsService(
-            oauthService,
-            uow,
-            config,
-            TimeProvider.System,
-            Mock.Of<ILogger<GoogleAdsService>>());
+            Mock.Of<ILogger<PlatformConnectionService>>(),
+            new IPlatformAdsService[] { liveGoogleAdsPlatformService });
 
         // 1. Live Discovery against Google Ads API
-        var discovery = await liveAdsService.DiscoverAccessibleAccountsAsync(activeConnection.UserId);
+        var discovery = await connectionService.DiscoverAccessibleAccountsAsync(PlatformType.GoogleAds, activeConnection.UserId);
         Assert.True(discovery.Success, $"Live discovery failed: {discovery.ErrorCode} - {discovery.Message}");
         Assert.True(discovery.Connected);
         Assert.NotEmpty(discovery.Accounts);
@@ -760,24 +788,23 @@ public class GoogleAdsDiscoveryAndSelectionTests
         // Verify no duplicate Customer IDs and NO MCC Manager accounts returned
         Assert.Equal(
             discovery.Accounts.Count,
-            discovery.Accounts.Select(a => a.CustomerId).Distinct().Count());
+            discovery.Accounts.Select(a => a.ExternalAccountId).Distinct().Count());
         Assert.All(discovery.Accounts, a =>
         {
             Assert.False(a.IsManager);
-            Assert.True(a.CanSelect);
         });
-        Assert.DoesNotContain(discovery.Accounts, a => a.CustomerId == "3674643588");
-        Assert.DoesNotContain(discovery.Accounts, a => a.CustomerId == "1847251370");
-        Assert.DoesNotContain(discovery.Accounts, a => a.CustomerId == "4501355105");
+        Assert.DoesNotContain(discovery.Accounts, a => a.ExternalAccountId == "3674643588");
+        Assert.DoesNotContain(discovery.Accounts, a => a.ExternalAccountId == "1847251370");
+        Assert.DoesNotContain(discovery.Accounts, a => a.ExternalAccountId == "4501355105");
 
         // Verify child test advertiser accounts directly under MCC 3674643588 are returned
-        var alshiakaAdvertiser = Assert.Single(discovery.Accounts, a => a.CustomerId == "1757564917");
-        Assert.Equal("Alshiaka test client acc", alshiakaAdvertiser.DescriptiveName);
-        Assert.Equal("3674643588", alshiakaAdvertiser.ManagerCustomerId);
+        var alshiakaAdvertiser = Assert.Single(discovery.Accounts, a => a.ExternalAccountId == "1757564917");
+        Assert.Equal("Alshiaka test client acc", alshiakaAdvertiser.AccountName);
+        Assert.Equal("3674643588", alshiakaAdvertiser.ManagerAccountId);
 
-        var elzeroAdvertiser = Assert.Single(discovery.Accounts, a => a.CustomerId == "9750530064");
-        Assert.Equal("Elzero Test client acc", elzeroAdvertiser.DescriptiveName);
-        Assert.Equal("3674643588", elzeroAdvertiser.ManagerCustomerId);
+        var elzeroAdvertiser = Assert.Single(discovery.Accounts, a => a.ExternalAccountId == "9750530064");
+        Assert.Equal("Elzero Test client acc", elzeroAdvertiser.AccountName);
+        Assert.Equal("3674643588", elzeroAdvertiser.ManagerAccountId);
 
         // 2. Verify live account selection, multi-client association, and isolated client disconnection inside a rolled-back DB transaction
         var ownedClients = await db.client
@@ -808,48 +835,44 @@ public class GoogleAdsDiscoveryAndSelectionTests
             await db.SaveChangesAsync();
 
             // MCC Manager account ID must be rejected
-            var managerReject = await liveAdsService.AssociateAccountWithClientAsync(
+            var managerReject = await connectionService.SelectAndAssociateAccountAsync(
+                PlatformType.GoogleAds,
                 activeConnection.UserId,
-                new SelectGoogleAdsAccountRequestDto
-                {
-                    ClientId = client1.Id,
-                    CustomerId = "3674643588"
-                });
+                client1.Id,
+                "3674643588");
             Assert.False(managerReject.Success);
             Assert.Equal(GoogleOAuthErrorCodes.UnauthorizedCustomerAccount, managerReject.ErrorCode);
 
             // Associate Client 1 with 1757564917 and Client 2 with 9750530064 using the same user's OAuth connection
-            var selectClient1 = await liveAdsService.AssociateAccountWithClientAsync(
+            var selectClient1 = await connectionService.SelectAndAssociateAccountAsync(
+                PlatformType.GoogleAds,
                 activeConnection.UserId,
-                new SelectGoogleAdsAccountRequestDto
-                {
-                    ClientId = client1.Id,
-                    CustomerId = "1757564917"
-                });
+                client1.Id,
+                "1757564917");
             Assert.True(selectClient1.Success);
-            Assert.Equal("1757564917", selectClient1.Association!.CustomerId);
+            Assert.Equal("1757564917", selectClient1.ExternalAccountId);
 
-            var selectClient2 = await liveAdsService.AssociateAccountWithClientAsync(
+            var selectClient2 = await connectionService.SelectAndAssociateAccountAsync(
+                PlatformType.GoogleAds,
                 activeConnection.UserId,
-                new SelectGoogleAdsAccountRequestDto
-                {
-                    ClientId = client2.Id,
-                    CustomerId = "9750530064"
-                });
+                client2.Id,
+                "9750530064");
             Assert.True(selectClient2.Success);
-            Assert.Equal("9750530064", selectClient2.Association!.CustomerId);
+            Assert.Equal("9750530064", selectClient2.ExternalAccountId);
 
             // Disconnect Client 1 ONLY -> verify Client 2 and user OAuth connection remain untouched
-            var disconnectClient1 = await liveAdsService.DisconnectClientAccountAsync(
+            var disconnectClient1 = await connectionService.DisconnectClientAccountAsync(
+                PlatformType.GoogleAds,
                 activeConnection.UserId,
                 client1.Id);
             Assert.True(disconnectClient1.Success);
 
-            var statusAfterDisconnect = await liveAdsService.GetConnectionStatusAsync(activeConnection.UserId);
-            Assert.True(statusAfterDisconnect.Connected);
-            var stillLinked = Assert.Single(statusAfterDisconnect.LinkedAccounts);
+            var connAfterDisconnect = await connectionService.GetConnectionAsync(PlatformType.GoogleAds, activeConnection.UserId);
+            Assert.NotNull(connAfterDisconnect);
+            var stillLinkedPlatforms = await connectionService.GetLinkedPlatformsAsync(PlatformType.GoogleAds, activeConnection.UserId);
+            var stillLinked = Assert.Single(stillLinkedPlatforms);
             Assert.Equal(client2.Id, stillLinked.ClientId);
-            Assert.Equal("9750530064", stillLinked.CustomerId);
+            Assert.Equal("9750530064", stillLinked.ExternalAccountId);
 
             await tx.RollbackAsync();
         }
